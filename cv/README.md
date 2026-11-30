@@ -118,8 +118,7 @@ The tracker respects Global Privacy Control and Do Not Track, does not use adver
 
 ## Home page (November 2026 redesign)
 
-The home page (`index.html`, `styles.css`, `script.js`) presents Papa Kojo as a
-"design conductor": he designs the product and directs AI to build it.
+The home page (`index.html`, `styles.css`, `script.js`) presents Papa Kojo as a graphic designer and product maker, with the focus on his work, decisions and practical outcomes.
 
 - A short "Akwaaba" plant loader runs once per browser session and never with
   reduced motion. The page is usable if the loader script fails.

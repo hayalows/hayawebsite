@@ -3,14 +3,14 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-    <meta name="description" content="RouteLab is a map that remembers where you go. A case study by Papa Kojo Mensah on designing a GPS app and directing AI to build it.">
+    <meta name="description" content="RouteLab is a map that helps you plan trips and record where you go. A case study by Papa Kojo Mensah on designing a GPS app and improving the reliability of trip records.">
     <meta name="author" content="Papa Kojo Mensah">
     <meta name="robots" content="index, follow, max-image-preview:large">
     <meta name="theme-color" content="#080808">
     <meta property="og:type" content="article">
     <meta property="og:site_name" content="Papa Kojo Mensah">
     <meta property="og:title" content="RouteLab · Papa Kojo Mensah">
-    <meta property="og:description" content="RouteLab is a map that remembers where you go. A case study by Papa Kojo Mensah on designing a GPS app and directing AI to build it.">
+    <meta property="og:description" content="RouteLab is a map that helps you plan trips and record where you go. A case study by Papa Kojo Mensah on designing a GPS app and improving the reliability of trip records.">
     <meta property="og:url" content="https://pkm.hayalows.com/work/routelab/">
     <meta property="og:image" content="https://pkm.hayalows.com/assets/work/routelab-desktop.webp">
     <meta name="twitter:card" content="summary_large_image">
@@ -41,10 +41,10 @@
         <div class="case-stage">
           <figure class="device device--desk"><img src="/assets/work/routelab-desktop.webp" alt="RouteLab on a laptop. The Track screen sits over a map of Kumasi." width="1440" height="900" fetchpriority="high"></figure>
           <figure class="device device--phone"><img src="/assets/work/routelab-phone.webp" alt="RouteLab on a phone, with “Where to?” over the map." width="390" height="844"></figure>
-        </div>      <dl class="case-facts reveal"><div><dt>My part</dt><dd>I shaped the map, set GPS checks, guided the build and tested each change.</dd></div><div><dt>Made with</dt><dd>Next.js, MapLibre maps, Valhalla routing and Supabase accounts.</dd></div><div><dt>Where it is now</dt><dd>Live at maps.hayalows.com, and still growing.</dd></div></dl>
+        </div>      <dl class="case-facts reveal"><div><dt>My part</dt><dd>I designed the map experience, set the GPS checks and tested the changes.</dd></div><div><dt>Made with</dt><dd>Next.js, MapLibre maps, Valhalla routing and Supabase accounts.</dd></div><div><dt>Where it is now</dt><dd>Live at maps.hayalows.com, and still growing.</dd></div></dl>
       <section class="case-section reveal">
         <h2>Why I made it</h2>
-        <div class="case-section__body"><p>I wanted to see my own days. Where do I go? How far do I walk? How much of my time goes to the road?</p><p>I wanted to find out if I could make a useful tool around a hard problem: changing locations, uncertain GPS points and trips that need to make sense later.</p></div>
+        <div class="case-section__body"><p>I wanted to know how much of my day I spend moving around. A route planner could tell me how to get somewhere, but I also wanted a record of the trips I had already made.</p><p>That raised a different problem. A phone can record a location even when the reading is wrong. If I counted every point, I could end up with a trip history that didn’t reflect where I had actually been.</p></div>
       </section>
       <section class="case-section reveal">
         <h2>What it does</h2>
@@ -52,7 +52,7 @@
       </section>
       <section class="demo reveal" data-demo="gps">
         <div class="demo__head">
-          <div><h2>Phones are not always honest.</h2><p>GPS can jump across town, go blurry, or wobble while you stand still. RouteLab checks every point before it counts.</p></div>
+          <div><h2>When GPS gets it wrong</h2><p>GPS can jump across town, go blurry, or wobble while you stand still. RouteLab checks every point before it counts.</p></div>
           <div class="seg" role="group" aria-label="Show the walk"><button type="button" data-gps-mode="raw" aria-pressed="true">Raw phone GPS</button><button type="button" data-gps-mode="clean" aria-pressed="false">After the checks</button></div>
         </div>
         <div class="gps">
@@ -90,7 +90,7 @@
       </section>
       <section class="case-section reveal">
         <h2>Decisions I made</h2>
-        <div class="case-section__body"><p>I chose what the map should show and how each trip should be recorded. I set checks for old, uncertain and unlikely GPS points so they would not distort the trip history.</p><p>I use AI coding tools to build the features, then review the behaviour and test what comes back. The hard part is deciding what counts as a useful and reliable result.</p></div>
+        <div class="case-section__body"><p>I chose what the map should show and how each trip should be recorded. I set checks for old, uncertain and unlikely GPS points so they would not distort the trip history.</p><p>I use a mix of design and development tools, including AI-assisted coding, to work on RouteLab. When I change the way a trip is recorded, I check how that change affects the distance and the final record. A map can look good and still give you the wrong information.</p></div>
       </section>
 
       <a class="case-next" href="/work/stigmaclear/">

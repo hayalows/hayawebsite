@@ -1,6 +1,6 @@
 # Papa Kojo Mensah
 
-> Papa Kojo Mensah designs products and directs AI to build them. He calls this being a "design conductor": he decides what to make and how it should feel, AI writes most of the code, and he reviews and tests the result. He made RouteLab, StigmaClear, the OffScript website and English Chat Finder. He is from Kumasi, Ghana, and has worked in customer service at Absa Bank Ghana, in record review through Springboard, and as an independent graphic designer.
+> Papa Kojo Mensah is a graphic designer and product maker. He works on brand identities and digital tools, using design and development tools, including AI-assisted coding where useful. He made RouteLab, StigmaClear, the OffScript website and English Chat Finder. He is from Kumasi, Ghana, and has worked in customer service at Absa Bank Ghana, in record review through Springboard, and as an independent graphic designer.
 
 ## Canonical profile
 
@@ -25,7 +25,7 @@
 
 ## Current positioning
 
-- Role: product designer who directs AI coding agents ("design conductor").
+- Role: graphic designer and product maker with a background in actuarial science, banking and mentoring.
 - Looking for: product design and UX roles or internships; also customer service and hospitality roles.
 - Past experience: customer service and sales support at Absa Bank Ghana (Nov 2024 to Oct 2025); data entry and record review at Springboard (from April 2026); Iconka Designs, independent graphic design (since 2022).
 - Education: BSc Actuarial Science, Kwame Nkrumah University of Science and Technology, 2024. Hospitality and Tourism Management Certificate, Ensign College through BYU-Pathway, 2026. Social Media Marketing Certificate in progress.
