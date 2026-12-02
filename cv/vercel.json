@@ -5,7 +5,7 @@
   "rewrites": [
     {
       "source": "/design/index",
-      "destination": "/design/"
+      "destination": "/design/archive-view.html"
     },
     {
       "source": "/design/sketchbook",
@@ -13,6 +13,36 @@
     }
   ],
   "redirects": [
+    {
+      "source": "/design/index.html",
+      "destination": "/design/index",
+      "permanent": true
+    },
+    {
+      "source": "/design/index/",
+      "destination": "/design/index",
+      "permanent": true
+    },
+    {
+      "source": "/design/archive-view.html",
+      "destination": "/design/index",
+      "permanent": true
+    },
+    {
+      "source": "/design/archive-view",
+      "destination": "/design/index",
+      "permanent": true
+    },
+    {
+      "source": "/l200",
+      "destination": "/l200/",
+      "permanent": true
+    },
+    {
+      "source": "/l200/index.html",
+      "destination": "/l200/",
+      "permanent": true
+    },
     {
       "source": "/Accra3D",
       "destination": "/accra3d/",
