@@ -43,8 +43,15 @@ function write(rel,html,loc){
  fs.mkdirSync(path.dirname(dest),{recursive:true});fs.writeFileSync(dest,html);
 }
 
-/* Selected work (also served for /design/index, which the browser renders from the same data). */
+/* Selected work */
 write('index.html',page({content:C.landing(projects),jsonld:{'@context':'https://schema.org','@graph':[{'@type':'CollectionPage','@id':domain+'/design/#portfolio',name:'Iconka Designs | Graphic design work',url:domain+'/design/',description:'Selected brand identities, campaigns and event graphics by Papa Kojo Mensah of Iconka Designs in Kumasi, Ghana. The complete '+projects.length+'-project archive is available at /design/index.',inLanguage:'en-GH',creator:{'@id':identity},mainEntity:{'@type':'ItemList',name:'Graphic design portfolio',numberOfItems:projects.length,itemListElement:projects.map((p,i)=>({'@type':'ListItem',position:i+1,name:p.title,url:domain+C.url(p)}))}}]}}),domain+'/design/');
+
+/* Full archive, served at /design/index. The static list survives disabled JS or failed data loads. */
+const archiveUrl=domain+'/design/index';
+const archiveTitle='All Graphic Design Work | Iconka Designs';
+const archiveDescription='Browse all '+projects.length+' graphic design project groups by Papa Kojo Mensah of Iconka Designs. Search and filter brand identities, campaigns, event and information design.';
+const archiveContent='<div class="index-page"><header class="page-head"><h1>All work</h1><p class="page-head__sub">'+projects.length+' graphic design projects from Iconka Designs.</p></header>'+C.indexGrid(projects)+'</div>';
+write('archive-view.html',page({content:archiveContent,jsonld:{'@context':'https://schema.org','@type':'CollectionPage',name:archiveTitle,url:archiveUrl,description:archiveDescription,creator:{'@id':identity}},meta:{title:archiveTitle,description:archiveDescription,robots:'index, follow, max-image-preview:large, max-snippet:-1',url:archiveUrl,type:'website',socialTitle:archiveTitle,image:abs(projects.find(p=>p.key==='iconka-identity').pieces[0].preview)}}),archiveUrl);
 
 /* Sketchbook */
 write('sketchbook/index.html',page({content:C.sketchbook(projects),jsonld:{'@context':'https://schema.org','@type':'CollectionPage',name:'Sketchbook | Iconka Designs',url:domain+'/design/sketchbook',creator:{'@id':identity},isPartOf:{'@id':domain+'/design/#portfolio'}},meta:{
@@ -68,6 +75,6 @@ const keep=(oldMap.match(/<url>[\s\S]*?<\/url>/g)||[]).filter(x=>!x.includes('/d
 const today=new Date().toISOString().slice(0,10),feat=projects.filter(p=>stories[p.key]);
 const entry=(loc,images=[])=>{const lastmod=modifiedPages.has(loc)?today:(oldDates.get(loc)||today);return '<url><loc>'+loc+'</loc><lastmod>'+lastmod+'</lastmod>'+images.map(i=>'<image:image><image:loc>'+i+'</image:loc></image:image>').join('')+'</url>';};
 const others=keep.map(x=>x.replace(/<priority>[^<]*<\/priority>/g,''));
-const vals=[entry(domain+'/design/',feat.slice(0,8).map(p=>abs(p.pieces[0].preview))),entry(domain+'/design/sketchbook'),...feat.map(p=>entry(domain+'/design/'+p.key+'/',p.pieces.map(x=>abs(x.preview))))];
+const vals=[entry(domain+'/design/',feat.slice(0,8).map(p=>abs(p.pieces[0].preview))),entry(archiveUrl),entry(domain+'/design/sketchbook'),...feat.map(p=>entry(domain+'/design/'+p.key+'/',p.pieces.map(x=>abs(x.preview))))];
 fs.writeFileSync(path.join(root,'sitemap.xml'),'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n'+others.concat(vals).join('\n')+'\n</urlset>\n');
 console.log('Generated the selected-work page, Sketchbook and '+projects.length+' project pages (v'+VERSION+'); '+feat.length+' case studies are indexable. Run `node cv/design/verify-assets.cjs` before publishing.');

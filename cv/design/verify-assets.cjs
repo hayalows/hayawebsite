@@ -66,7 +66,13 @@ for(const name of projectFolders){
 for(const match of sitemap.matchAll(/<image:loc>([^<]+)<\/image:loc>/g))validateImage(match[1],'sitemap');
 assert.equal(indexed.size,10,'Expected ten detailed/indexable case studies');
 const designURLs=sitemapURLs.filter(u=>u.startsWith(origin+'/design/'));
-assert.equal(designURLs.length,12,'Expected the selected-work page, Sketchbook and 10 case studies in the sitemap');
+assert.equal(designURLs.length,13,'Expected the selected-work page, full index, Sketchbook and 10 case studies in the sitemap');
+const indexUrl=origin+'/design/index';
+const indexHtml=fs.readFileSync(path.join(__dirname,'archive-view.html'),'utf8');
+inspectPage(indexHtml,'full design index');
+assert.equal(indexHtml.match(/<link rel="canonical" href="([^"]+)"/)?.[1],indexUrl);
+assert(indexHtml.includes('<h1>All work</h1>'),'Missing static design index content');
+assert(designURLs.includes(indexUrl) && !designURLs.includes(origin+'/design/archive-view.html'),'Sitemap must include the public archive URL, not the backing file');
 for(const page of ['template.html','core.js','app.js','site.css'])assert(fs.existsSync(path.join(__dirname,page)),'Missing design runtime file: '+page);
 assert(archive.includes('/design/site.css?v=')&&archive.includes('/design/app.js?v='),'Selected-work page does not load the design runtime');
 console.log('PASS: '+catalog.length+' catalog records, '+catalog.length*2+' image files, '+projectFolders.length+' project pages, '+designURLs.length+' design sitemap URLs ('+sitemapURLs.length+' in total), all artwork paths valid.');

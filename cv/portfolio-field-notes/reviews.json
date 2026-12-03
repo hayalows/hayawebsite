@@ -60,7 +60,8 @@
     "recommendation": "Start with Serverly or QuickPan. Look for how the interface responds when the design reaches real devices and real use cases.",
     "focusUrl": "https://www.koyejo.design/serverly",
     "focusLabel": "Explore Serverly",
-    "source": "Public portfolio homepage or linked project, inspected 2026-10-24"
+    "source": "Public portfolio homepage or linked project, inspected 2026-10-24",
+    "relatedWork": {"intro": "A stray phone GPS point can draw a jump that never happened. See how I handled that in", "label": "RouteLab", "url": "/work/routelab/"}
   },
   {
     "id": "tp-dapson",
@@ -294,7 +295,8 @@
     "recommendation": "Open the Spe-ad section first. Look for the problem, the input data and how a treasury user would judge the output.",
     "focusUrl": "https://obanijesu-portfolio.vercel.app/#projects",
     "focusLabel": "Explore Spe-ad",
-    "source": "Public portfolio homepage or linked project, inspected 2026-10-24"
+    "source": "Public portfolio homepage or linked project, inspected 2026-10-24",
+    "relatedWork": {"intro": "For a different example of making financial inputs easy to check, see the sources and reporting choices behind", "label": "Ghana Banking Intelligence", "url": "/work/ghana-banking-intelligence/"}
   },
   {
     "id": "olamide-agunbiade",
@@ -330,7 +332,8 @@
     "recommendation": "Begin with the Koyo mobile app. Look for the user flow and what the case says about shipping and maintaining the product.",
     "focusUrl": "https://www.rashedatjinadu.com/work-gallery",
     "focusLabel": "Browse mobile projects",
-    "source": "Public portfolio homepage or linked project, inspected 2026-10-24"
+    "source": "Public portfolio homepage or linked project, inspected 2026-10-24",
+    "relatedWork": {"intro": "For another example of writing about a specific mobile flow, see how the sign-up and email confirmation work in", "label": "the OffScript Pitch Night case study", "url": "/work/offscript/"}
   },
   {
     "id": "rps-josh",
