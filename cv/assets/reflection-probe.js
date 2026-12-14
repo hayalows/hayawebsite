@@ -18,7 +18,8 @@ export function createReflectionProbe(THREE, renderer, { size = 192, near = 0.5,
     format: THREE.RGBAFormat, generateMipmaps: true,
     minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, encoding: renderer.outputEncoding,
   });
-  // Same face order and orientation as three.js's CubeCamera, so samplers flip x as for any render-target cube.
+  // Same face order and orientation as three.js's CubeCamera. Render-target cubes are sampled
+  // without an x flip (r128 sets _needsFlipEnvMap = false for them).
   const faces = [[1, 0, 0, 0, -1, 0], [-1, 0, 0, 0, -1, 0], [0, 1, 0, 0, 0, 1], [0, -1, 0, 0, 0, -1], [0, 0, 1, 0, -1, 0], [0, 0, -1, 0, -1, 0]];
   const cams = faces.map(() => new THREE.PerspectiveCamera(90, 1, near, far));
   const eye = new THREE.Vector3();
@@ -34,11 +35,13 @@ export function createReflectionProbe(THREE, renderer, { size = 192, near = 0.5,
     get ready() { return cycles > 0; },
     /** True while a cycle is part-way through (finish it before moving the capture point). */
     get busy() { return face !== first; },
-    /** Render the next face from `position` (sampled at the start of each cycle). */
-    update(scene, position, hide = []) {
+    /** Render the next face from `position` (sampled at the start of each cycle). `onCamera`
+        runs with the face camera before drawing. */
+    update(scene, position, hide = [], onCamera = null) {
       if (face === first) eye.copy(position);
       const cam = cams[face], f = faces[face];
       cam.position.copy(eye); cam.up.set(f[3], f[4], f[5]); cam.lookAt(eye.x + f[0], eye.y + f[1], eye.z + f[2]); cam.updateMatrixWorld();
+      onCamera?.(cam); // e.g. re-cull instanced batches for this face's view
       const prev = renderer.getRenderTarget(), shadows = renderer.shadowMap.needsUpdate, auto = renderer.shadowMap.autoUpdate;
       const shown = hide.map((o) => o.visible); hide.forEach((o) => { o.visible = false; });
       renderer.shadowMap.needsUpdate = false; renderer.shadowMap.autoUpdate = false;

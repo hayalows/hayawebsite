@@ -70,7 +70,8 @@ void main() {
  * Bake the volume over `layers` frames. Resolves to { texture, dims, box, base, ms, dispose }.
  * @param THREE  r128 namespace (OrthographicCamera, WebGLRenderTarget, MeshDepthMaterial, ShaderMaterial)
  * @param {{ bounds: {minX:number,maxX:number,minZ:number,maxZ:number}, cell?: number, layers?: number,
- *           spacing?: number, base?: number, res?: number, reach?: number, hide?: object[] }} o
+ *           spacing?: number, base?: number, res?: number, reach?: number, hide?: object[],
+ *           onCamera?: (camera) => void, timing?: boolean }} o
  */
 export async function bakeSkyVisibility(THREE, renderer, scene, o) {
   const t0 = performance.now();
@@ -87,6 +88,7 @@ export async function bakeSkyVisibility(THREE, renderer, scene, o) {
   cam.up.set(0, 0, -1); cam.lookAt(cam.position.x, 0, cam.position.z); cam.updateMatrixWorld();
   const heights = new THREE.WebGLRenderTarget(res, res, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false });
   const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  o.onCamera?.(cam); // let the page restore anything it culled for its own camera
   const shown = hide.map((x) => x.visible); hide.forEach((x) => { x.visible = false; });
   const prev = renderer.getRenderTarget(), cc = renderer.getClearColor(new THREE.Color()), ca = renderer.getClearAlpha();
   const shadows = renderer.shadowMap.autoUpdate, need = renderer.shadowMap.needsUpdate;

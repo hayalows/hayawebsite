@@ -109,6 +109,9 @@ The probe runs only in *After rain* and *Rain*, and only on desktop GPUs. Phones
 - **Milky roads.** With the volume on, mixing 40% open-sky SH reflection into wet ground turned it milky. The probe now supplies the whole wet reflection.
 - **NaN bounds.** An empty geometry's bounding sphere made the volume's bounds NaN. Fixed with a guard.
 - **A misleading timing.** The first GPU bake "took" 0.3–0.8 s, but that only measured CPU submission. Timing each layer later showed multi-second wall times, which turned out to be the page's own slow frames between layers. Timer queries finally gave the real cost: about 8 ms per layer.
+- **Codex review of #26** found two more problems, both now fixed:
+  - **Mirrored reflections.** The probe was sampled with an x flip that r128 does not use for render-target cubes, so reflections were mirrored left to right.
+  - **Missing instances.** Accra compacts instanced batches to the main camera's view, so the height map and the probe faces missed every instance outside it. Both now cull for their own camera and restore the main camera's batches afterwards.
 - **Wedge count and march.** 12 wedges, 1.32× steps and 6 m probes were about 4× the work of the shipped 8 wedges, 1.6× steps and 10 m probes, for no visible difference in soft sky occlusion.
 
 ## Limitations

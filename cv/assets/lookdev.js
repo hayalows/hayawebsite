@@ -150,8 +150,7 @@ if ( pkmWeather.x + pkmWeather.z > 0.0 ) {
     normal = normalize( normal + ( viewMatrix * vec4( pkmSlope.x, 0.0, pkmSlope.y, 0.0 ) ).xyz * 0.35 );
   }
   // Wet ground mirrors the street: sample the probe along the reflected view ray (after the
-  // ripples bent the normal), blurrier as the surface gets rougher. Render-target cubes are
-  // stored x-flipped, as three.js does for its own env maps.
+  // ripples bent the normal), blurrier as the surface gets rougher.
   if ( pkmProbeOn > 0.0 && pkmUp > 0.0 ) {
     vec3 pkmV = normalize( vPkmWorld - cameraPosition );
     vec3 pkmR = reflect( pkmV, inverseTransformDirection( normal, viewMatrix ) );
@@ -169,7 +168,7 @@ if ( pkmWeather.x + pkmWeather.z > 0.0 ) {
     for ( int pkmI = 0; pkmI < 4; pkmI ++ ) {
       vec3 pkmD = pkmDir + vec3( 0.0, ( float( pkmI ) - 1.5 + pkmJ ) * pkmSpread, 0.0 );
       pkmD.y = max( pkmD.y, 0.02 ); pkmD = normalize( pkmD ); // the downward face is not captured
-      vec3 pkmS = textureCube( pkmProbe, vec3( - pkmD.x, pkmD.y, pkmD.z ), pkmLod ).rgb;
+      vec3 pkmS = textureCube( pkmProbe, pkmD, pkmLod ).rgb; // render-target cubes are not x-flipped
       pkmC += pkmS * pkmS; // approximately sRGB to linear per tap, so bright streaks average correctly
     }
     pkmProbeRefl = pkmC * 0.25 * 0.95;

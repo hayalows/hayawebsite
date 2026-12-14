@@ -221,9 +221,11 @@ function registerBatch(mesh) {
     }
   });
 }
-function cullInstances() {
-  camera.updateMatrixWorld();
-  frustum.setFromProjectionMatrix(clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+/** Compact instanced batches to what `cam` can see. Auxiliary renders (the reflection probe, the
+    sky-visibility height map) cull for their own camera and must re-cull for the main one after. */
+function cullInstances(cam = camera) {
+  cam.updateMatrixWorld();
+  frustum.setFromProjectionMatrix(clip.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
   for (const update of batches) update();
 }
 
@@ -747,8 +749,10 @@ async function bakeCityVisibility() {
   skyVisStatus = 'baking';
   try {
     // 10 m probes (14 m on phones), 7 layers 6 m apart: about 3.7 MB of GPU memory over 2.8 × 2.3 km.
-    skyVisibility = await bakeSkyVisibility(THREE, renderer, scene, { bounds, cell: IS_MOBILE ? 14 : 10, layers: 7, spacing: 6, base: 1, res: 1024, reach: 140, hide, timing: DEBUG });
-  } catch (error) { skyVisStatus = 'failed'; console.error(error); return; }
+    skyVisibility = await bakeSkyVisibility(THREE, renderer, scene, { bounds, cell: IS_MOBILE ? 14 : 10, layers: 7, spacing: 6, base: 1, res: 1024, reach: 140, hide, timing: DEBUG,
+      onCamera: (top) => cullInstances(top) }); // every instance, not just the ones in view
+  } catch (error) { skyVisStatus = 'failed'; cullInstances(); console.error(error); return; }
+  cullInstances();
   skyVisStatus = 'ready';
   const t0 = performance.now(); // fade in over a second instead of popping
   const fade = () => { const k = Math.min(1, (performance.now() - t0) / 1000); LOOK.setSkyVisibility(skyVisibility, k); sceneDirty = true; if (k < 1) requestAnimationFrame(fade); };
@@ -3040,7 +3044,8 @@ function loop(now) {
     const due = !PROBE.ready || PROBE.busy || probeEye.distanceToSquared(PROBE.eye) > 0.09 || now - probeStamp > 2000;
     if (due && tick % 2 === 0) {
       LOOK.setProbe(null);
-      PROBE.update(scene, probeEye, [RAIN.object]);
+      PROBE.update(scene, probeEye, [RAIN.object], (faceCamera) => cullInstances(faceCamera));
+      cullInstances(); // back to the main camera's batches
       if (!PROBE.busy) probeStamp = now;
     }
     if (PROBE.ready) LOOK.setProbe(PROBE.texture, PROBE.eye);
