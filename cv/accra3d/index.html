@@ -18,10 +18,10 @@
 <title>Liberation Road — Jubilee House to the Accra Ghana Temple</title>
 <link rel="preload" href="/assets/fonts/inter-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" as="image" href="/assets/posters/accra-1600.webp" imagesrcset="/assets/posters/accra-900.webp 900w, /assets/posters/accra-1600.webp 1600w" imagesizes="100vw" fetchpriority="high">
-<link rel="modulepreload" href="/assets/scene-shell.js?v=16">
-<link rel="modulepreload" href="/accra3d/city.min.js?v=15">
+<link rel="modulepreload" href="/assets/scene-shell.js?v=17">
+<link rel="modulepreload" href="/accra3d/city.min.js?v=16">
 <link rel="modulepreload" href="/accra3d/motion.js?v=2">
-<link rel="modulepreload" href="/accra3d/engine.min.js?v=2">
+<link rel="modulepreload" href="/accra3d/engine.min.js?v=3">
 <link rel="stylesheet" href="/assets/scene-shell.css?v=4">
 <style>@font-face{font-family:"Inter";src:url("/assets/fonts/inter-latin-wght.woff2") format("woff2");font-weight:100 900;font-display:swap}</style>
 <style>
@@ -248,6 +248,12 @@
     <button data-elev="-3.2">Dusk</button>
   </div>
   <input type="range" id="sunSlider" min="-4" max="70" step="0.5" value="9" aria-label="Sun elevation">
+  <div class="label"><span>Weather</span></div>
+  <div class="seg" id="weather">
+    <button data-weather="dry" class="on" aria-pressed="true">Dry</button>
+    <button data-weather="wet" aria-pressed="false">After rain</button>
+    <button data-weather="rain" aria-pressed="false">Rain</button>
+  </div>
   <div class="toggles">
     <button id="tLabels" class="on" aria-pressed="true">Labels</button>
     <button id="tTraffic" class="on" aria-pressed="true">Traffic</button>
@@ -306,7 +312,7 @@
 </dialog>
 <p id="driveStatus" role="status"></p>
 </div>
-<script type="module" src="/assets/scene-shell.js?v=16"></script>
+<script type="module" src="/assets/scene-shell.js?v=17"></script>
 <script src="/analytics-tracker.js?v=3" defer></script>
 </body>
 </html>

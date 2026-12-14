@@ -131,6 +131,8 @@ export function buildVehicle(THREE, id, opts = {}) {
   });
   const treadTex = new THREE.CanvasTexture(tread); treadTex.wrapS = THREE.RepeatWrapping;
   const sideMap = srgb(new THREE.CanvasTexture(sideTex)); sideMap.wrapS = THREE.RepeatWrapping;
+  for (const m of [M.interior, M.leather, M.aperture]) m.userData.pkmIndoor = true; // no rain or puddles in the cabin
+  M.glass.userData.pkmGlass = true; // Fresnel opacity in the shared look: clear head-on, a mirror at grazing angles
   M.tyre = new THREE.MeshStandardMaterial({ color: col('#d0ceca'), roughness: 0.86, bumpMap: treadTex, bumpScale: 0.0035, map: sideMap });
   // Tail lamps: bright light guides and LED cells behind a smoked lens, instead of a flat red block.
   const tailTex = srgb(new THREE.CanvasTexture(canvas(128, 256, (g, w, h) => {
@@ -571,8 +573,31 @@ export function buildVehicle(THREE, id, opts = {}) {
   } else {
     // rugged pickup face: bar grille, slim LED headlamps, silver skid plate
     const frame = rbox(0.06, faceY1 - faceY0, 1.12, 0.05, M.piano, front); frame.position.set(0, (faceY0 + faceY1) / 2, 0);
-    for (let i = 0; i < 4; i++) boxAt(0.025, 0.035, 1.0, 0.025, faceY0 + 0.08 + i * 0.1, 0, i === 1 ? M.chrome : M.black, front);
-    const em = add(new THREE.CircleGeometry(0.07, 40), M.emblem, front); em.rotation.y = Math.PI / 2; em.position.set(0.045, faceY0 + 0.21, 0);
+    // The grille has depth: a matte cavity, a honeycomb mesh that catches light on its cell walls,
+    // and three rounded titanium bars with a polished lip, standing proud of the frame.
+    const gY0 = faceY0 + 0.035, gY1 = faceY1 - 0.035, gH = gY1 - gY0, gW = 1.02, gMid = (gY0 + gY1) / 2;
+    const cavity = add(new THREE.PlaneGeometry(gW, gH), M.aperture, front); cavity.rotation.y = Math.PI / 2; cavity.position.set(0.031, gMid, 0);
+    const hexTex = new THREE.CanvasTexture(canvas(256, 128, (g, w, h) => {
+      g.fillStyle = '#000'; g.fillRect(0, 0, w, h); g.strokeStyle = '#fff'; g.lineWidth = 3.2;
+      const r = 9, dx = r * Math.sqrt(3), dy = r * 1.5;
+      for (let row = -1; row * dy < h + r; row++) for (let colN = -1; colN * dx < w + dx; colN++) {
+        const cx = colN * dx + (row % 2 ? dx / 2 : 0), cy = row * dy; g.beginPath();
+        for (let k = 0; k < 6; k++) { const a = Math.PI / 6 + k * Math.PI / 3; g.lineTo(cx + r * Math.cos(a), cy + r * Math.sin(a)); }
+        g.closePath(); g.stroke();
+      }
+    }));
+    hexTex.wrapS = hexTex.wrapT = THREE.RepeatWrapping; hexTex.repeat.set(4.2, 1.1);
+    // Colour map only, so it shares the number plate's shader (one more variant costs up to 2 s of compile on weak GPUs).
+    const hexM = new THREE.MeshStandardMaterial({ color: col('#7a8086'), map: srgb(hexTex), metalness: 0.75, roughness: 0.4 });
+    const mesh = add(new THREE.PlaneGeometry(gW - 0.02, gH - 0.02), hexM, front); mesh.rotation.y = Math.PI / 2; mesh.position.set(0.036, gMid, 0);
+    const titanium = new THREE.MeshStandardMaterial({ color: col('#565b60'), metalness: 0.9, roughness: 0.28 });
+    for (let i = 0; i < 3; i++) {
+      const y = gY0 + gH * (0.2 + i * 0.3);
+      const bar = rbox(0.055, 0.052, gW - 0.04, 0.022, titanium, front); bar.position.set(0.05, y, 0);
+      const lip = rbox(0.012, 0.009, gW - 0.08, 0.004, M.chrome, front); lip.position.set(0.078, y + 0.02, 0);
+    }
+    const post = rbox(0.05, gH, 0.07, 0.02, titanium, front); post.position.set(0.05, gMid, 0);
+    const em = add(new THREE.CircleGeometry(0.07, 40), M.emblem, front); em.rotation.y = Math.PI / 2; em.position.set(0.09, gY0 + gH * 0.5, 0); // proud of the middle bar's polished lip
     for (const side of [-1, 1]) {
       const unit = rbox(0.05, 0.13, 0.4, 0.04, M.piano, front); unit.position.set(-0.02, faceY1 - 0.07, side * (hw - 0.29));
       unit.rotation.y = side * 0.18;
@@ -594,7 +619,13 @@ export function buildVehicle(THREE, id, opts = {}) {
     for (let i = 0; i < (isV8 ? 3 : 2); i++) {
       const ring = add(new THREE.TorusGeometry(0.035, 0.004, 5, 16), M.satin, front);
       ring.rotation.y = Math.PI / 2;
-      ring.position.set(0.034, lampY - (isV8 ? 0 : 0.01), side * (hw - (isV8 ? 0.4 : 0.36) + i * (isV8 ? 0.09 : 0.12)));
+      const ly = lampY - (isV8 ? 0 : 0.01), lz = side * (hw - (isV8 ? 0.4 : 0.36) + i * (isV8 ? 0.09 : 0.12));
+      ring.position.set(0.034, ly, lz);
+      // Projector: a chrome reflector bowl behind a domed condenser lens, like a real LED module.
+      const bowl = add(new THREE.SphereGeometry(0.031, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), M.chrome, front);
+      bowl.rotation.z = Math.PI / 2; bowl.position.set(0.006, ly, lz);
+      const lensDome = add(new THREE.SphereGeometry(0.022, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), M.lens, front);
+      lensDome.rotation.z = -Math.PI / 2; lensDome.position.set(0.026, ly, lz);
     }
   }
   // number plates
@@ -668,6 +699,7 @@ export function buildVehicle(THREE, id, opts = {}) {
   const dash = rbox(0.42, 0.22, W - 0.26, 0.08, M.interior, interior); dash.position.set(dashX, belt + 0.02, 0);
   const dashTop = rbox(0.3, 0.05, W - 0.3, 0.02, M.trim, interior); dashTop.position.set(dashX + 0.05, belt + 0.14, 0);
   const cabinAccent = new THREE.MeshStandardMaterial({ color: col(isV8 ? '#73523b' : '#3e4845'), roughness: isV8 ? 0.38 : 0.7 });
+  cabinAccent.userData.pkmIndoor = true;
   boxAt(0.028, 0.053, W - 0.38, dashX - 0.22, belt + 0.02, 0, cabinAccent, interior);
   for (const z of [-0.68, -0.18, 0.27, 0.68]) {
     boxAt(0.022, 0.078, 0.12, dashX - 0.236, belt + 0.055, z, M.black, interior);
@@ -729,6 +761,7 @@ export function buildVehicle(THREE, id, opts = {}) {
   const floor = boxAt(cowlX - cabRearX - 0.2, 0.02, W - 0.25, (cowlX + cabRearX) / 2, S.sill + 0.05, 0, M.trim, interior);
   const headliner = boxAt(cowlX - ghRearBase - 0.7, 0.02, ghW - 0.35, (wsTopX + roofRearX) / 2, roof - 0.12, 0, M.leather, interior);
   headliner.material = new THREE.MeshStandardMaterial({ color: col(isV8 ? '#cdbfae' : '#3c3d3e'), roughness: 0.9 });
+  headliner.material.userData.pkmIndoor = true;
   // Dome lamp: an emissive diffuser, not a point light. Every extra real light is compiled into
   // every lit shader in the scene, so cabin and brake glows are drawn, not simulated.
   const domeM = new THREE.MeshStandardMaterial({ color: col('#d8d2c6'), emissive: col('#ffe9cc'), emissiveIntensity: 0, roughness: 0.4 });
@@ -754,6 +787,7 @@ export function buildVehicle(THREE, id, opts = {}) {
 
   // Trim the inside of the A pillars so the painted pillar never reads as a flat slab from the seat.
   const pillarTrim = new THREE.MeshStandardMaterial({ color: col(isV8 ? '#b7a994' : '#2f3231'), roughness: 0.85 });
+  pillarTrim.userData.pkmIndoor = true;
   for (const side of [-1, 1]) {
     const a = new THREE.Vector3(cowlX - 0.05, belt + 0.03, side * (ghHalf(cowlX - 0.05, belt + 0.03) - 0.04));
     const b = new THREE.Vector3(wsTopX - 0.01, roof - 0.09, side * (ghHalf(wsTopX - 0.01, roof - 0.09) - 0.04));

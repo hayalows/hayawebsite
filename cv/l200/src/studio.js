@@ -4,7 +4,7 @@ import { buildShowroom, buildCourse } from './world.js';
 import { adaptLegacyThree } from './legacy.js';
 import { chooseEngine } from './engine-choice.js';
 
-import { buildVehicle, SPECS, VehicleAudio, DriveController, makeCollider, createHud, createTouch, createDriveBar, veil, paintNavMap, DRIVE_HINT, HUD_CSS } from '/l200/pkm-drive.js?v=14';
+import { buildVehicle, holdOcclusion, SPECS, VehicleAudio, DriveController, makeCollider, createHud, createTouch, createDriveBar, veil, paintNavMap, DRIVE_HINT, HUD_CSS } from '/l200/pkm-drive.js?v=15';
 
 export async function startStudio(shell) {
 const $ = (s, r = document) => r.querySelector(s);
@@ -24,7 +24,7 @@ const engine = window.__pkmEngine || chooseEngine(quality);
 const high = engine === 'modern';
 async function loadGraphics() {
   if (high) return (await import('/l200/studio-high.js?v=3')).graphics;
-  await import('/accra3d/engine.min.js?v=2');
+  await import('/accra3d/engine.min.js?v=3');
   return adaptLegacyThree(window.THREE);
 }
 const THREE = await loadGraphics();
@@ -61,6 +61,9 @@ const showroom = buildShowroom({ THREE, quality: effQ(), reflections: high, redu
 scene.add(showroom.group);
 const audio = new VehicleAudio(); audio.setMuted(store.get('pkm.drive.muted', false));
 
+// The occlusion bake waits until start-up shaders are compiled (they share the CPU on Windows).
+let releaseBake;
+holdOcclusion(new Promise((resolve) => { releaseBake = resolve; }));
 const cars = {};
 function getVehicle(id) {
   if (cars[id]) return cars[id];
@@ -69,6 +72,9 @@ function getVehicle(id) {
   v.paintIndex = Number.isInteger(saved) && v.spec.paints[saved] ? saved : 0;
   const p = v.spec.paints[v.paintIndex]; v.setPaint(p.hex, p.metal);
   v.root.traverse((o) => { if (o.isMesh) o.userData.car = id; });
+  // The studio draws only when something changes, so ask for a frame when the occlusion lands
+  // (with reduced motion nothing else would, and the car stayed unshaded until the first touch).
+  v.occlusion.then(() => invalidate());
   return cars[id] = v;
 }
 const savedCar = params.get('car') || store.get('pkm.drive.car', 'volta');
@@ -598,6 +604,7 @@ controls.update();
 shell.progress('Preparing the paint and lights…');
 if (params.get('mode') === 'drive') { shell.progress('Opening the test track…'); setMode('drive', false); }
 await warmShaders();
+releaseBake();
 render(0);
 if (!shell.running) return;
 syncToggles();

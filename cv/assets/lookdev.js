@@ -10,6 +10,13 @@
 //     brightened towards the sun. Distant ground hazes, tall buildings rise out of it, and the
 //     horizon glows around the sun. Off until a scene sets a density.
 //
+//  3. Sky light from nine spherical-harmonic coefficients. Rough surfaces (most of a city) get
+//     their ambient and blurred reflected light from the SH projection of the sky instead of a
+//     per-pixel cube-map lookup; only glossy surfaces keep the full environment map.
+//  4. Weather and wear: wet surfaces darken and turn glossy, rain pools in puddles on flat ground,
+//     and walls collect laterite dust near the street. All driven by world position, so there
+//     are no extra textures.
+//
 // Every program carries the same code, so the number of compiled programs is unchanged.
 
 const AO = /* glsl */`
@@ -30,6 +37,83 @@ const AO = /* glsl */`
 }
 `;
 
+// Real SH basis (three.js order) with per-band weights g: (1, 2/3, 1/4)*pi gives irradiance,
+// exp(-l(l+1)a) a roughness-blurred radiance (a GGX lobe narrows the higher bands less).
+const SH_PARS = /* glsl */`
+// Nine separate uniforms, not an array: three.js caches single vec3 uniforms but re-uploads arrays
+// on every material switch, which cost about a fifth of a CPU-bound phone frame.
+uniform vec3 pkmSH0, pkmSH1, pkmSH2, pkmSH3, pkmSH4, pkmSH5, pkmSH6, pkmSH7, pkmSH8;
+uniform float pkmShOn;
+vec3 pkmShEval( vec3 d, vec3 g ) {
+  vec3 r = pkmSH0 * ( 0.282095 * g.x );
+  r += ( pkmSH1 * d.y + pkmSH2 * d.z + pkmSH3 * d.x ) * ( 0.488603 * g.y );
+  r += ( pkmSH4 * ( 1.092548 * d.x * d.y ) + pkmSH5 * ( 1.092548 * d.y * d.z ) + pkmSH6 * ( 0.315392 * ( 3.0 * d.z * d.z - 1.0 ) )
+    + pkmSH7 * ( 1.092548 * d.x * d.z ) + pkmSH8 * ( 0.546274 * ( d.x * d.x - d.y * d.y ) ) ) * g.z;
+  return max( r, vec3( 0.0 ) );
+}
+`;
+const SH_LIGHT = /* glsl */`
+#if !defined( USE_ENVMAP ) && defined( RE_IndirectSpecular )
+  if ( pkmShOn > 0.0 ) {
+    // \`normal\`, \`vViewPosition\` and \`roughnessFactor\` exist under these names in both engines.
+    vec3 pkmWN = inverseTransformDirection( normal, viewMatrix );
+    vec3 pkmWR = inverseTransformDirection( reflect( normalize( vViewPosition ), normal ), viewMatrix );
+    iblIrradiance += pkmShEval( pkmWN, vec3( 3.141593, 2.094395, 0.785398 ) ) * pkmShOn;
+    float pkmR = clamp( roughnessFactor, 0.04, 1.0 ), pkmA = 0.25 * pkmR * pkmR;
+    // Horizon occlusion: from street level, buildings and trees hide the lowest part of the sky, so
+    // reflections that graze the horizon see the dim city instead (otherwise wet ground mirrors a
+    // bright, empty horizon and turns uniformly grey).
+    float pkmSkyVis = mix( 0.3, 1.0, smoothstep( -0.02, 0.32, pkmWR.y ) );
+    radiance += pkmShEval( pkmWR, vec3( 1.0, exp( -2.0 * pkmA ), exp( -6.0 * pkmA ) ) ) * pkmShOn * pkmSkyVis;
+  }
+#endif
+`;
+const WEATHER_PARS = /* glsl */`
+uniform vec4 pkmWeather; // wetness, puddles, grime, rain
+uniform float pkmTime;
+varying vec3 vPkmWorld;
+// Arithmetic hash (no sin(): a sine per lattice corner was the most expensive part of this block on Intel GPUs).
+float pkmHash( vec2 p ) { vec3 q = fract( p.xyx * 0.1031 ); q += dot( q, q.yzx + 33.33 ); return fract( ( q.x + q.y ) * q.z ); }
+float pkmNoise( vec2 p ) {
+  vec2 i = floor( p ), f = fract( p ); f = f * f * ( 3.0 - 2.0 * f );
+  return mix( mix( pkmHash( i ), pkmHash( i + vec2( 1, 0 ) ), f.x ), mix( pkmHash( i + vec2( 0, 1 ) ), pkmHash( i + vec2( 1, 1 ) ), f.x ), f.y );
+}
+`;
+const WEATHER = /* glsl */`
+if ( pkmWeather.x + pkmWeather.z > 0.0 ) {
+  vec3 pkmUpN = inverseTransformDirection( normal, viewMatrix );
+  float pkmUp = smoothstep( 0.55, 0.92, pkmUpN.y );
+  float pkmMacro = pkmNoise( vPkmWorld.xz * 0.06 );
+  // Wear: laterite dust climbs the first metre of every wall, patchy along the street; open ground
+  // and roofs vary in tone so no surface reads as one flat colour.
+  float pkmDust = ( 1.0 - smoothstep( 0.05, 1.1 + pkmMacro * 0.6, vPkmWorld.y ) ) * ( 1.0 - pkmUp ) * ( 0.55 + 0.45 * pkmMacro );
+  diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * vec3( 0.78, 0.62, 0.48 ) + vec3( 0.05, 0.03, 0.015 ), pkmDust * pkmWeather.z );
+  diffuseColor.rgb *= 1.0 + ( pkmMacro - 0.5 ) * 0.22 * pkmWeather.z;
+  // Rain: porous surfaces darken as water fills them; everything gains a thin glossy film; flat
+  // ground collects puddles in its low spots (macro noise), which turn almost mirror-smooth.
+  float pkmWet = pkmWeather.x * mix( 0.55, 1.0, pkmUp );
+  float pkmPool = 0.0;
+  if ( pkmWeather.y > 0.0 ) pkmPool = smoothstep( 0.5, 0.6, pkmMacro * 0.7 + pkmNoise( vPkmWorld.xz * 0.37 + 17.0 ) * 0.3 ) * pkmUp * pkmWeather.y;
+  // Water fills the pores: darker and a little more saturated (Lagarde, "Water drop 2b", 2013).
+  float pkmPorous = smoothstep( 0.3, 0.9, roughnessFactor ) * ( pkmWet + pkmPool * 0.6 );
+  float pkmLum = dot( diffuseColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) );
+  diffuseColor.rgb = max( mix( vec3( pkmLum ), diffuseColor.rgb, 1.0 + 0.3 * pkmPorous ), 0.0 ) * ( 1.0 - 0.5 * pkmPorous );
+  roughnessFactor = mix( roughnessFactor, min( roughnessFactor, 0.24 ), pkmWet );
+  roughnessFactor = mix( roughnessFactor, 0.02, pkmPool );
+  // Raindrop ripples: one expanding ring per 0.45 m cell, each on its own clock. The ring tilts the
+  // normal outward along its slope, so puddles and wet ground sparkle with the falling rain.
+  if ( pkmWeather.w > 0.0 && pkmUp > 0.0 ) {
+    vec2 pkmC = vPkmWorld.xz / 0.5, pkmCell = floor( pkmC );
+    vec2 pkmO = vec2( pkmHash( pkmCell ), pkmHash( pkmCell + 7.3 ) ) * 0.6 + 0.2;
+    float pkmPh = fract( pkmTime * 1.3 + pkmHash( pkmCell + 3.1 ) );
+    vec2 pkmD = pkmC - pkmCell - pkmO; float pkmDist = length( pkmD );
+    float pkmRing = sin( clamp( ( pkmDist - pkmPh * 0.4 ) * 60.0, -3.1416, 3.1416 ) ) * ( 1.0 - pkmPh ) * ( 1.0 - pkmPh )
+      * step( abs( pkmDist - pkmPh * 0.4 ), 0.052 ) * step( 0.45, pkmHash( pkmCell + 11.0 ) );
+    vec2 pkmSlope = pkmD / max( pkmDist, 1e-3 ) * pkmRing * pkmWeather.w * ( 0.06 + 0.94 * pkmPool );
+    normal = normalize( normal + ( viewMatrix * vec4( pkmSlope.x, 0.0, pkmSlope.y, 0.0 ) ).xyz * 0.35 );
+  }
+}
+`;
 const FOG = /* glsl */`
 #ifdef USE_FOG
   if ( pkmFog.x > 0.0 ) {
@@ -56,7 +140,15 @@ export function installLook(THREE) {
     pkmFog: { value: new THREE.Vector4(0, 0.01, 0, 0) }, // density at base, falloff per metre, base height, sun scatter
     pkmSunDir: { value: new THREE.Vector3(0, 1, 0) },
     pkmSunColor: { value: new THREE.Color(1, 0.85, 0.6) },
+    ...Object.fromEntries(Array.from({ length: 9 }, (_, i) => ['pkmSH' + i, { value: new THREE.Vector3() }])),
+    pkmShOn: { value: 0 },
+    pkmWeather: { value: new THREE.Vector4(0, 0, 0, 0) },
+    pkmTime: { value: 0 },
   };
+  // Sky light and weather add code to every lit shader, and on Windows every line of shader costs
+  // compile time. A page turns them on with enable() before anything compiles; pages that do not
+  // (the showroom) compile exactly the shaders they did before.
+  const features = { sky: false, weather: false };
   function patch(shader) {
     Object.assign(shader.uniforms, uniforms);
     let v = shader.vertexShader, f = shader.fragmentShader;
@@ -66,6 +158,25 @@ export function installLook(THREE) {
       f = f.replace('#include <common>', '#include <common>\nvarying float vPkmOcc;')
         .replace('#include <aomap_fragment>', '#include <aomap_fragment>\n' + AO);
       if (this?.userData?.pkmTyre) f = '#define PKM_TYRE\n' + f;
+    }
+    const physical = f.includes('#include <lights_fragment_maps>') && f.includes('#include <roughnessmap_fragment>') && v.includes('#include <begin_vertex>');
+    if (physical && features.weather && !this?.userData?.pkmIndoor) { // cabins and other sheltered surfaces stay dry
+      v = v.replace('#include <common>', '#include <common>\nvarying vec3 vPkmWorld;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\n{ vec4 pkmW = vec4( transformed, 1.0 );\n#ifdef USE_INSTANCING\npkmW = instanceMatrix * pkmW;\n#endif\nvPkmWorld = ( modelMatrix * pkmW ).xyz; }');
+      f = f.replace('#include <common>', '#include <common>\n' + WEATHER_PARS)
+        .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n' + WEATHER);
+    }
+    if (physical && features.sky) {
+      f = f.replace('#include <common>', '#include <common>\n' + SH_PARS)
+        .replace('#include <lights_fragment_maps>', '#include <lights_fragment_maps>\n' + SH_LIGHT);
+    }
+    if (this?.userData?.pkmGlass) {
+      // Glass transmits head-on and reflects at grazing angles (Schlick). Raising alpha with the
+      // Fresnel term keeps the reflection at full strength instead of fading it with the tint.
+      const glass = '{ float pkmNV = clamp( dot( normal, normalize( - vViewPosition ) ), 0.0, 1.0 ); float pkmFr = pow( 1.0 - pkmNV, 5.0 );\n'
+        + 'diffuseColor.a = mix( diffuseColor.a, 1.0, pkmFr * 0.78 ); }\n';
+      const out = f.includes('#include <opaque_fragment>') ? '#include <opaque_fragment>' : '#include <output_fragment>';
+      f = f.replace(out, glass + out);
     }
     if (f.includes('#include <fog_fragment>') && v.includes('#include <fog_vertex>')) {
       v = v.replace('#include <fog_pars_vertex>', '#include <fog_pars_vertex>\n#ifdef USE_FOG\nvarying vec3 vPkmFogRay;\n#endif')
@@ -77,18 +188,65 @@ export function installLook(THREE) {
     shader.vertexShader = v; shader.fragmentShader = f;
   }
   proto.onBeforeCompile = function (shader) { patch.call(this, shader); };
-  proto.customProgramCacheKey = function () { return 'pkm-look-1' + (this.userData?.pkmTyre ? '-tyre' : ''); };
+  const key = () => 'pkm-look-2' + (features.sky ? 's' : '') + (features.weather ? 'w' : '');
+  proto.customProgramCacheKey = function () {
+    return key() + (this.userData?.pkmTyre ? '-tyre' : '') + (this.userData?.pkmGlass ? '-glass' : '') + (features.weather && this.userData?.pkmIndoor ? '-in' : '');
+  };
   const look = {
     uniforms,
     patch,
-    /** Give a material its own extra shader step while keeping the shared look. `key` must be unique per step. */
-    extend(material, key, fn) {
+    /** Give a material its own extra shader step while keeping the shared look. `name` must be unique per step. */
+    extend(material, name, fn) {
       material.onBeforeCompile = function (shader, renderer) { patch.call(this, shader); fn.call(this, shader, renderer); };
-      material.customProgramCacheKey = () => 'pkm-look-1-' + key;
+      material.customProgramCacheKey = () => key() + '-' + name;
     },
+    /** Turn on sky light ({ sky }) and weather and wear ({ weather }) for this engine instance. Call before the first render. */
+    enable(options) { Object.assign(features, options); },
     /** density: extinction per metre at `base`; height: scale height in metres; scatter: sun glow strength. */
     setAtmosphere({ density = 0, height = 100, base = 0, scatter = 0.6 } = {}) {
       uniforms.pkmFog.value.set(density, 1 / height, base, scatter);
+    },
+    /** wet 0..1 (water on every surface), puddles 0..1 (standing water on flat ground), grime 0..1 (street dust and tonal wear), rain 0..1 (falling drops ripple the water). */
+    setWeather({ wet = 0, puddles = 0, grime = 0, rain = 0 } = {}) {
+      uniforms.pkmWeather.value.set(wet, puddles, grime, rain);
+    },
+    /** Seconds, for animated weather (rain ripples). */
+    setTime(t) { uniforms.pkmTime.value = t; },
+    /** Sky light for surfaces without an environment map: 9 SH radiance coefficients (Vector3) and a strength (0 = off). */
+    setSkyLight(coefficients, strength = 1) {
+      if (coefficients) coefficients.forEach((c, i) => uniforms['pkmSH' + i].value.copy(c));
+      uniforms.pkmShOn.value = strength;
+    },
+    /**
+     * Project a scene (normally a sky dome) into 9 SH radiance coefficients by rendering a small
+     * cube around the origin and integrating each texel's solid angle. Radiance above `clamp`
+     * (the sun disc, which a directional light already supplies) is clipped. Takes a few ms.
+     */
+    projectSky(renderer, skyScene, { size = 32, near = 1, far = 30000, clamp = 6 } = {}) {
+      const T = THREE, rt = new T.WebGLRenderTarget(size, size, { type: T.FloatType, format: T.RGBAFormat, depthBuffer: true });
+      const cam = new T.PerspectiveCamera(90, 1, near, far), px = new Float32Array(size * size * 4);
+      const faces = [[1, 0, 0, 0, -1, 0], [-1, 0, 0, 0, -1, 0], [0, 1, 0, 0, 0, 1], [0, -1, 0, 0, 0, -1], [0, 0, 1, 0, -1, 0], [0, 0, -1, 0, -1, 0]];
+      const sh = Array.from({ length: 9 }, () => new T.Vector3()), dir = new T.Vector3(), prev = renderer.getRenderTarget();
+      const toneMapping = renderer.toneMapping; renderer.toneMapping = T.NoToneMapping ?? 0;
+      let weight = 0;
+      for (const f of faces) {
+        cam.up.set(f[3], f[4], f[5]); cam.lookAt(f[0], f[1], f[2]); cam.updateMatrixWorld();
+        renderer.setRenderTarget(rt); renderer.render(skyScene, cam);
+        renderer.readRenderTargetPixels(rt, 0, 0, size, size, px);
+        for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) {
+          const u = (2 * (i + 0.5)) / size - 1, w = (2 * (j + 0.5)) / size - 1, k = (j * size + i) * 4;
+          const d2 = 1 + u * u + w * w, dw = 4 / (size * size * d2 * Math.sqrt(d2));
+          dir.set(u, w, -1).normalize().transformDirection(cam.matrixWorld);
+          const x = dir.x, y = dir.y, z = dir.z;
+          const basis = [0.282095, 0.488603 * y, 0.488603 * z, 0.488603 * x, 1.092548 * x * y, 1.092548 * y * z, 0.315392 * (3 * z * z - 1), 1.092548 * x * z, 0.546274 * (x * x - y * y)];
+          const r = Math.min(px[k], clamp), g = Math.min(px[k + 1], clamp), b = Math.min(px[k + 2], clamp);
+          for (let n = 0; n < 9; n++) { sh[n].x += r * basis[n] * dw; sh[n].y += g * basis[n] * dw; sh[n].z += b * basis[n] * dw; }
+          weight += dw;
+        }
+      }
+      renderer.setRenderTarget(prev); renderer.toneMapping = toneMapping; rt.dispose();
+      const norm = (4 * Math.PI) / weight; sh.forEach((c) => c.multiplyScalar(norm));
+      return sh;
     },
     setSun(direction, color, strength = 1) {
       uniforms.pkmSunDir.value.copy(direction).normalize();

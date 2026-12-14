@@ -1,11 +1,17 @@
 import { pack, resolutionBudget } from '../assets/scene-core.js';
 import { installLook } from '../assets/lookdev.js';
-import './engine.min.js?v=2';
+import { createRain } from '../assets/weather.js';
+import { createDepthPrepass } from '../assets/depth-prepass.js';
+import './engine.min.js?v=3';
 import { sampleArc } from './motion.js?v=2';
 
 export async function startAccra(shell) {
 const THREE = window.THREE;
 const LOOK = installLook(THREE);
+// Weather code compiles on demand: it lengthens every lit shader (about 1.7 s more start-up on an
+// integrated GPU), so the dry city ships without it and the first wet or rainy choice adds it.
+LOOK.enable({ sky: true, weather: false });
+let weatherCompiled = false;
 /* =====================================================================
    01 · CORE — renderer, camera, controls, helpers, procedural textures,
    material library, sky / sun / environment lighting, following shadows.
@@ -36,6 +42,8 @@ document.getElementById('stage').appendChild(renderer.domElement);
 const MAX_ANISO = renderer.capabilities.getMaxAnisotropy();
 
 const scene = new THREE.Scene();
+// Desktop GPUs shade each pixel once after a depth-only pass; phones (tile-based GPUs) skip it.
+const PREPASS = createDepthPrepass(THREE, renderer);
 const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 1.2, 7000);
 camera.position.set(-520, 330, -60);
 
@@ -674,9 +682,13 @@ scene.add(sky);
 // Horizon haze: the sky melts into the same colour as the scene fog, so there is no seam where land meets sky.
 sky.material.uniforms.hazeColor = { value: new THREE.Color(0.8, 0.75, 0.68) };
 sky.material.uniforms.hazeAmt = { value: 1 };
-sky.material.fragmentShader = 'uniform vec3 hazeColor;\nuniform float hazeAmt;\n' + sky.material.fragmentShader.replace(
+// Overcast: a grey cloud deck over the whole dome when it rains, brightest overhead. It also
+// feeds the SH sky light and the reflections, so the whole city turns to flat, soft rain light.
+sky.material.uniforms.overcast = { value: 0 };
+sky.material.uniforms.cloudColor = { value: new THREE.Color(0.55, 0.58, 0.62) };
+sky.material.fragmentShader = 'uniform vec3 hazeColor;\nuniform float hazeAmt;\nuniform float overcast;\nuniform vec3 cloudColor;\n' + sky.material.fragmentShader.replace(
   'gl_FragColor = vec4( retColor, 1.0 );',
-  'float hz = 1.0 - smoothstep( -0.03, 0.14, direction.y );\n\t\t\tretColor = mix( retColor, hazeColor, hazeAmt * hz * hz );\n\t\t\tgl_FragColor = vec4( retColor, 1.0 );');
+  'float hz = 1.0 - smoothstep( -0.03, 0.14, direction.y );\n\t\t\tretColor = mix( retColor, hazeColor, hazeAmt * hz * hz );\n\t\t\tretColor = mix( retColor, cloudColor * ( 0.75 + 0.25 * smoothstep( -0.1, 0.6, direction.y ) ), overcast );\n\t\t\tgl_FragColor = vec4( retColor, 1.0 );');
 const envScene = new THREE.Scene();
 const envSky = new THREE.Mesh(sky.geometry, sky.material);
 envSky.scale.setScalar(10000);
@@ -700,11 +712,40 @@ scene.fog = new THREE.FogExp2(0xd9c3a4, 0.0009);
 
 function setEnvIntensity(v) {
   scene.traverse((o) => { if (!o.material) return; (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => { if ('envMapIntensity' in m) m.envMapIntensity = v; }); });
+  LOOK.setSkyLight(null, skySH ? v : 0);
+}
+
+/* Sky light as 9 spherical-harmonic coefficients (cv/docs/realism-frontier-v3.md).
+   Rough surfaces are most of the city. Their ambient and reflected light comes from the SH
+   projection of the sky, a few multiply-adds per pixel. Only glossy surfaces (glass, water,
+   metal, car paint) keep the cube-map lookup, which cost about 40 % of the frame on an
+   integrated GPU. Projected from a 6 × 32² render of the same sky as the cube map, so the two agree. */
+let skySH = null;
+const isGlossy = (m) => m.isMeshPhysicalMaterial || m.metalness > 0.4 || m.roughness < 0.5 || (m.transparent && m.opacity < 0.95);
+/** Give glossy materials the cube map and take it from ones that turned rough. Classified on every
+    pass (a material's roughness or opacity can change). With `fallback`, every map this function
+    assigned is withdrawn so all surfaces read scene.environment again. */
+function assignGlossyEnv(fallback = false) {
+  if (!envRT) return;
+  scene.traverse((o) => {
+    if (!o.material) return;
+    for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+      if (!m.isMeshStandardMaterial || (m.envMap && !m.userData.pkmEnv)) continue; // keep any map a material brought itself
+      const want = !fallback && skySH && isGlossy(m) ? envRT.texture : null;
+      if (m.envMap === want) continue;
+      if (!m.envMap !== !want && !fallback) m.needsUpdate = true; // the env map define changes
+      m.envMap = want; m.envMapIntensity = envIntensity; m.userData.pkmEnv = !!want;
+    }
+  });
 }
 
 const SUN_AZIMUTH = -58 * DEG; // west-south-west: fronts of both landmarks (facing west) catch the light
 const sunDir = new THREE.Vector3();
 const TIME = { elevation: 9, night: 0 };
+// Weather: 'dry' (Harmattan), 'wet' (just after a downpour), 'rain'. Combined with the time of day in setSunElevation.
+const WEATHER = { mode: 'dry', rain: 0, wet: 0 };
+const RAIN = createRain(THREE, { count: IS_MOBILE ? 4500 : 9000 });
+scene.add(RAIN.object);
 let envIntensity = 1;
 
 /** Apply sun elevation (degrees). Drives sky, sun, fog, exposure, environment map and night lighting. */
@@ -714,8 +755,8 @@ function setSunElevation(elev, refreshEnv) {
   sunDir.setFromSphericalCoords(1, phi, SUN_AZIMUTH);
   const u = sky.material.uniforms;
   const low = clamp(1 - elev / 35, 0, 1);
-  u.turbidity.value = lerp(4.2, 6.2, low);
-  u.rayleigh.value = lerp(1.1, 2.0, low);
+  u.turbidity.value = lerp(4.2, 6.2, low) + WEATHER.rain * 5.5 + WEATHER.wet * 1.2;
+  u.rayleigh.value = lerp(1.1, 2.0, low) * (1 - WEATHER.rain * 0.45);
   u.mieCoefficient.value = lerp(0.004, 0.007, low);
   u.mieDirectionalG.value = 0.86;
   u.sunPosition.value.copy(sunDir).multiplyScalar(1000);
@@ -724,8 +765,8 @@ function setSunElevation(elev, refreshEnv) {
   TIME.night = 1 - clamp((elev + 3.5) / 8, 0, 1);     // lamps/uplights fade in after sunset
   const warm = new THREE.Color().setHSL(lerp(0.11, 0.072, low), lerp(0.25, 1.0, Math.pow(low, 0.8)), lerp(0.93, 0.62, low));
   sun.color.copy(warm);
-  sun.intensity = lerp(0, lerp(3.4, 2.7, low), day);
-  hemi.intensity = lerp(0.14, lerp(0.42, 0.24, low), day);
+  sun.intensity = lerp(0, lerp(3.4, 2.7, low), day) * (1 - WEATHER.rain * 0.72);
+  hemi.intensity = lerp(0.14, lerp(0.42, 0.24, low), day) * (1 + WEATHER.rain * 0.35);
   hemi.color.setHSL(0.6, lerp(0.45, 0.3, low), lerp(0.35, lerp(0.78, 0.62, low), day));
   hemi.groundColor.setHSL(0.08, 0.3, lerp(0.12, 0.32, day));
 
@@ -735,11 +776,19 @@ function setSunElevation(elev, refreshEnv) {
   scene.fog.color.copy(fc);
   sky.material.uniforms.hazeColor.value.copy(fc).convertSRGBToLinear();
   renderer.shadowMap.needsUpdate = true;
-  scene.fog.density = lerp(0.00042, 0.00062, low) + (1 - day) * 0.0002;
+  scene.fog.density = (lerp(0.00042, 0.00062, low) + (1 - day) * 0.0002) * (1 + WEATHER.rain * 1.6);
   // Height fog: a Harmattan haze layer about 150 m deep. Low streets fade into it, rooftops and
   // the Jubilee House seat rise out of it, and the air glows on the side facing the sun.
-  LOOK.setAtmosphere({ density: lerp(0.00056, 0.0009, low) + (1 - day) * 0.0003, height: 150, base: 0, scatter: 1 });
+  LOOK.setAtmosphere({ density: (lerp(0.00056, 0.0009, low) + (1 - day) * 0.0003) * (1 + WEATHER.rain * 2.2), height: 150 + WEATHER.rain * 250, base: 0, scatter: 1 - WEATHER.rain * 0.8 });
   LOOK.setSun(sunDir, sun.color, lerp(0.22, 0.75, low) * day);
+  // Street dust always; rain wets every surface and fills the low spots of flat ground.
+  // Reduced motion keeps the wet look and the cloud deck, but no falling streaks or moving ripples.
+  const rainMotion = shell.reducedMotion.matches ? 0 : WEATHER.rain;
+  LOOK.setWeather({ wet: WEATHER.wet, puddles: WEATHER.wet, grime: 1 - WEATHER.wet * 0.35, rain: rainMotion });
+  // Cloud deck: overcast in rain, broken cloud just after. Its brightness follows the daylight.
+  u.overcast.value = WEATHER.rain * 0.9 + (WEATHER.wet - WEATHER.rain) * 0.3;
+  u.cloudColor.value.setRGB(0.46, 0.49, 0.54).multiplyScalar(lerp(0.02, lerp(1.5, 1.1, low), day));
+  RAIN.setIntensity(rainMotion); RAIN.setLight(new THREE.Color(0.55, 0.6, 0.68).lerp(sun.color, 0.25).multiplyScalar(0.4 + day * 0.6));
   envIntensity = lerp(0.95, 0.55, low) * lerp(0.6, 1, day);
 
   NIGHT_EMISSIVE.forEach((e) => { e.mat.emissiveIntensity = e.base * TIME.night; });
@@ -750,7 +799,12 @@ function setSunElevation(elev, refreshEnv) {
 function updateEnvironment() {
   const old = envRT;
   envRT = pmrem.fromScene(envScene, 0, 1, 20000);
-  scene.environment = envRT.texture;
+  try {
+    const sh = LOOK.projectSky(renderer, envScene, { size: 32, far: 30000 });
+    skySH = sh.every((c) => Number.isFinite(c.x + c.y + c.z)) && sh[0].lengthSq() > 0 ? sh : null;
+  } catch { skySH = null; }
+  if (skySH) { LOOK.setSkyLight(skySH, envIntensity); scene.environment = null; assignGlossyEnv(); }
+  else { scene.environment = envRT.texture; assignGlossyEnv(true); } // no float render targets: every surface keeps the cube map
   setEnvIntensity(envIntensity);
   if (old) old.dispose();
   sceneDirty = true;
@@ -2811,6 +2865,18 @@ function applyTime(e, immediateEnv) {
   if (!immediateEnv) { clearTimeout(envTimer); envTimer = setTimeout(updateEnvironment, 200); }
 }
 document.querySelectorAll('#tod [data-elev]').forEach((b) => b.addEventListener('click', () => applyTime(+b.dataset.elev, true)));
+function applyWeather(mode) {
+  if (!['dry', 'wet', 'rain'].includes(mode)) mode = 'dry';
+  if (mode !== 'dry' && !weatherCompiled) {
+    weatherCompiled = true; LOOK.enable({ weather: true });
+    scene.traverse((o) => { if (o.material) for (const m of [].concat(o.material)) m.needsUpdate = true; });
+  }
+  WEATHER.mode = mode; WEATHER.rain = mode === 'rain' ? 1 : 0; WEATHER.wet = mode === 'dry' ? 0 : mode === 'wet' ? 0.8 : 1;
+  document.querySelectorAll('#weather [data-weather]').forEach((b) => { const on = b.dataset.weather === mode; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+  setSunElevation(TIME.elevation, true);
+  sceneDirty = true;
+}
+document.querySelectorAll('#weather [data-weather]').forEach((b) => b.addEventListener('click', () => applyWeather(b.dataset.weather)));
 $('sunSlider').addEventListener('input', (e) => applyTime(+e.target.value, false));
 $('tLabels').addEventListener('click', function () { labelsOn = !labelsOn; this.classList.toggle('on', labelsOn); this.setAttribute('aria-pressed', labelsOn); });
 $('tTraffic').addEventListener('click', function () {
@@ -2874,6 +2940,8 @@ renderer.render(scene, camera);
 updateLabels(); drawMini();
 shell.ready();
 window.__ready = true;
+// ?debug exposes the renderer for reproducible benchmarks (cv/docs/realism-frontier-v3/bench).
+if (new URLSearchParams(location.search).has('debug')) window.__accra = { THREE, renderer, scene, camera, controls, look: LOOK, prepass: PREPASS, weather: (m) => applyWeather(m) };
 
 let lastFrame, total = 0, tick = 0, lastShadow = -Infinity;
 const budget = resolutionBudget(renderer.getPixelRatio(), ratio => renderer.setPixelRatio(ratio));
@@ -2881,7 +2949,8 @@ const budget = resolutionBudget(renderer.getPixelRatio(), ratio => renderer.setP
 controls.addEventListener('change', () => { sceneDirty = true; });
 document.querySelector('[data-scene-controls]').addEventListener('click', () => { sceneDirty = true; });
 $('sunSlider').addEventListener('input', () => { sceneDirty = true; });
-let cityReady = false;
+let cityReady = false, knownChildren = -1;
+shell.reducedMotion.addEventListener?.('change', () => { setSunElevation(TIME.elevation, false); sceneDirty = true; });
 function loop(now) {
   if (!shell.running) { driveMode?.stop(); return; }
   requestAnimationFrame(loop);
@@ -2897,7 +2966,8 @@ function loop(now) {
   const driving = driveMode?.active;
   if (controls.autoRotate) controls.autoRotateSpeed = 0.45 * Math.min(0.1, raw) * 60;
   const animatedCamera = driving || tour || flight || controls.autoRotate;
-  const animated = animatedCamera || (cityReady && TRAFFIC.enabled);
+  const raining = WEATHER.rain > 0 && !shell.reducedMotion.matches;
+  const animated = animatedCamera || (cityReady && TRAFFIC.enabled) || raining;
   controls.dampingFactor = 1 - Math.pow(0.925, Math.min(raw || 1 / 60, 0.1) * 60);
   if (!updateCameraRig(now)) controls.update();
   if (!animated && !sceneDirty) { budget(0); return; }
@@ -2911,7 +2981,11 @@ function loop(now) {
     lastShadow = now;
   }
   if (animatedCamera || sceneDirty) cullInstances();
-  renderer.render(scene, camera);
+  // Objects added later (the drive-mode car) are classified before their first frame, so glossy
+  // ones compile once, with the cube map, instead of again mid-drive.
+  if (scene.children.length !== knownChildren || tick % 90 === 0) { knownChildren = scene.children.length; assignGlossyEnv(); }
+  if (raining) { RAIN.update(camera, total); LOOK.setTime(total); }
+  if (IS_MOBILE) renderer.render(scene, camera); else PREPASS.render(scene, camera, animated ? raw * 1000 : 0);
   tick++;
   if (!driving && (tick % 3 === 0 || sceneDirty)) updateLabels();
   if ((driving || innerWidth > 900) && (tick % 4 === 0 || sceneDirty)) drawMini();
@@ -2947,9 +3021,11 @@ const detailReady = (async () => {
     poolMaterial.opacity = night * 0.32; pools.visible = night > 0.01;
   });
   applyTime(TIME.elevation, true);
+  const askedWeather = new URLSearchParams(location.search).get('weather');
+  if (askedWeather) applyWeather(askedWeather);
   cityReady = true;
   // Warm the driving code while the visitor looks around, so Drive opens without a wait.
-  const warmDrive = () => { if (!navigator.connection?.saveData) import('./drive-mode.js?v=15').catch(() => {}); };
+  const warmDrive = () => { if (!navigator.connection?.saveData) import('./drive-mode.js?v=16').catch(() => {}); };
   for (const event of ['pointerenter', 'focus']) $('takeWheel').addEventListener(event, warmDrive, { once: true });
   sceneDirty = true;
 })();
@@ -2964,7 +3040,7 @@ async function openDrive(auto = false) {
   button.textContent = 'Opening…';
   loadingDrive = true;
   try {
-    const { mountDrive } = await import('./drive-mode.js?v=15');
+    const { mountDrive } = await import('./drive-mode.js?v=16');
     await detailReady;
     if (!shell.running) return;
     driveMode ??= mountDrive({
