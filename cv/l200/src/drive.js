@@ -448,8 +448,9 @@ export class DriveController {
         const far = this.camMode === 'far';
         const dist = (far ? len * 1.9 : len * 1.36) + speed * 0.05, h = (far ? 3.7 : v.dims.height + 0.85) + this.orbitPitch * 4;
         // drift: camera swings with the velocity vector, not the nose
-        const velYaw = speed > 4 ? Math.atan2(d.vx * Math.sin(d.yaw) + d.vy * Math.cos(d.yaw), d.vx * Math.cos(d.yaw) - d.vy * Math.sin(d.yaw)) : d.yaw;
-        const yawMix = d.vx > 2 ? velYaw + (yaw - d.yaw) : yaw;
+        // Ease into slip angle instead of snapping at the old 4 m/s switch.
+        const u = clamp((d.vx - 2) / 5, 0, 1);
+        const yawMix = yaw + Math.atan2(d.vy, Math.max(0.1, d.vx)) * u * u * (3 - 2 * u);
         // Racing-game follow: the camera stays locked to the car and only its angle, height and
         // distance ease. Lagging the position instead made it cut corners and swing at speed.
         if (this._chaseYaw === undefined) { this._chaseYaw = yawMix; this._chaseDist = dist; this._chaseY = pos.y + h; }
@@ -459,6 +460,11 @@ export class DriveController {
         this._chaseY = damp(this._chaseY, pos.y + h, 6, dt); // kerbs and bumps do not jolt the view
         want.set(pos.x - Math.sin(this._chaseYaw) * this._chaseDist, this._chaseY, pos.z - Math.cos(this._chaseYaw) * this._chaseDist);
         look.copy(pos).addScaledVector(fwd, 2.5 + speed * 0.06); look.y = this._chaseY - h + 1.05;
+        // Look into a bend by a fraction of a second. Filter steering chatter.
+        const lead = this.reducedMotion.matches ? 0 : clamp(d.r * d.vx * 0.085, -0.8, 0.8);
+        this._lead = this._camInit ? damp(this._lead ?? 0, lead, 5, dt) : 0;
+        look.x += Math.cos(d.yaw) * this._lead;
+        look.z -= Math.sin(d.yaw) * this._lead;
         fov = 52 + Math.min(16, speed * 0.38); stiff = 40; break;
       }
       case 'cabin': {

@@ -11,8 +11,8 @@ const load = (file) => import('data:text/javascript;base64,' + source(file));
 function legacyThree() {
   const ctx = { window: {}, self: {}, console };
   ctx.globalThis = ctx; vm.createContext(ctx);
-  vm.runInContext(readFileSync(join(__dirname, '../accra3d/three-r128.min.js'), 'utf8'), ctx);
-  return ctx.THREE;
+  vm.runInContext(readFileSync(join(__dirname, '../accra3d/engine.min.js'), 'utf8'), ctx);
+  return ctx.window.THREE;
 }
 
 test('the colour adapter makes r128 read colours like modern three.js', async () => {

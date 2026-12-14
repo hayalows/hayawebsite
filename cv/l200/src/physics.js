@@ -205,7 +205,12 @@ export function stepDynamics(s, input, env, dt) {
   s.distance += speed * dt;
   const bump = rough * Math.min(1, speed / 6) *
     (Math.sin(s.distance * 13) * 0.24 + Math.sin(s.distance * 5.3) * 0.14);
-  s.heaveV += ((-s.heave) * kH - s.heaveV * cH + bump * 60) * dt; s.heave += s.heaveV * dt;
+  // Wheelbase travel delays rear-axle impacts. The common input lifts
+  // the body while the difference pitches it over the same ridge.
+  const rear = rough * Math.min(1, speed / 6) *
+    (Math.sin((s.distance - S.wheelbase) * 13) * 0.24 + Math.sin((s.distance - S.wheelbase) * 5.3) * 0.14);
+  s.pitchV += (bump - rear) * (s.reverse ? 1 : -1) * 12 * dt;
+  s.heaveV += ((-s.heave) * kH - s.heaveV * cH + (bump + rear) * 30) * dt; s.heave += s.heaveV * dt;
   s.wheelSpeed = s.vx / tyreR + s.wheelSpin * 30 * Math.sign(thr || 1) * (s.reverse ? -1 : 1);
   s.throttle = damp(s.throttle, thr, 10, dt); s.brake = brk;
   return s;

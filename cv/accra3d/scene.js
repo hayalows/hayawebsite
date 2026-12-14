@@ -1,4 +1,5 @@
-import './three-r128.min.js';
+import { pack, resolutionBudget } from '../assets/scene-core.js';
+import './engine.min.js';
 import { sampleArc } from './motion.js?v=2';
 
 export async function startAccra(shell) {
@@ -10,6 +11,7 @@ const THREE = window.THREE;
    ===================================================================== */
 
 const IS_MOBILE = matchMedia('(any-pointer: coarse)').matches || Math.min(innerWidth, innerHeight) < 620;
+let sceneDirty = true;
 const BUILD = []; // [label, fn] — staged scene construction (see main)
 const DRIVE_COLLIDERS = []; // {x,z,hx,hz,rot} boxes and {x,z,r} circles for the drive mode
 const DRIVE_GATES = [];     // gate leaves that swing open when a car arrives
@@ -99,14 +101,14 @@ function texFromCanvas(c, { srgb = true, repeat = null, aniso = true } = {}) {
   const t = new THREE.CanvasTexture(c);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   if (srgb) t.encoding = THREE.sRGBEncoding;
-  if (aniso) t.anisotropy = Math.min(8, MAX_ANISO);
+  if (aniso) t.anisotropy = Math.min(IS_MOBILE ? 2 : 8, MAX_ANISO);
   if (repeat) t.repeat.set(repeat[0], repeat[1]);
   return t;
 }
 /** Paint every pixel with fn(u,v) → [r,g,b] (0-255). */
 function paintPixels(c, fn) {
   const g = c.getContext('2d'), w = c.width, h = c.height;
-  const img = g.getImageData(0, 0, w, h), d = img.data;
+  const img = g.createImageData(w, h), d = img.data;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const p = fn(x / w, y / h, x, y), i = (y * w + x) * 4;
     d[i] = p[0]; d[i + 1] = p[1]; d[i + 2] = p[2]; d[i + 3] = p[3] === undefined ? 255 : p[3];
@@ -119,7 +121,6 @@ function mixRGB(a, b, t) { return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]
 /* ---------- Geometry helpers ---------- */
 /** Box-projected, world-scaled UVs: texture repeat is in metres (1 uv = `scale` m). */
 function worldUV(geo, scale = 1, ox = 0, oy = 0) {
-  geo = geo.index ? geo.toNonIndexed() : geo;
   if (!geo.attributes.normal) geo.computeVertexNormals();
   const p = geo.attributes.position, n = geo.attributes.normal;
   const uv = new Float32Array(p.count * 2);
@@ -134,31 +135,12 @@ function worldUV(geo, scale = 1, ox = 0, oy = 0) {
   geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   return geo;
 }
-/** Merge geometries of mixed index/attribute layouts into one non-indexed geometry. */
-function merge(geos) {
-  const prepared = geos.filter(Boolean).map((g) => {
-    let q = g.index ? g.toNonIndexed() : g;
-    if (!q.attributes.normal) q.computeVertexNormals();
-    if (!q.attributes.uv) q.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(q.attributes.position.count * 2), 2));
-    for (const k of Object.keys(q.attributes)) if (!['position', 'normal', 'uv', 'color'].includes(k)) q.deleteAttribute(k);
-    return q;
-  });
-  const anyColor = prepared.some((g) => g.attributes.color);
-  if (anyColor) prepared.forEach((g) => {
-    if (!g.attributes.color) {
-      const c = new Float32Array(g.attributes.position.count * 3).fill(1);
-      g.setAttribute('color', new THREE.BufferAttribute(c, 3));
-    }
-  });
-  prepared.forEach((g) => { g.morphAttributes = {}; g.clearGroups(); });
-  return THREE.BufferGeometryUtils.mergeBufferGeometries(prepared, false);
-}
+function merge(geos) { return pack(THREE, geos.filter(Boolean)); }
 /** Box whose base sits at y. */
 function box(w, h, d, x = 0, y = 0, z = 0) { const g = new THREE.BoxGeometry(w, h, d); g.translate(x, y + h / 2, z); return g; }
 function cyl(rt, rb, h, seg, x = 0, y = 0, z = 0, open = false) { const g = new THREE.CylinderGeometry(rt, rb, h, seg, 1, open); g.translate(x, y + h / 2, z); return g; }
 /** Paint a constant vertex colour onto a geometry (used by merged multi-tone meshes). */
 function tint(geo, hex) {
-  geo = geo.index ? geo.toNonIndexed() : geo;
   const c = col(hex), n = geo.attributes.position.count, a = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) { a[i * 3] = c.r; a[i * 3 + 1] = c.g; a[i * 3 + 2] = c.b; }
   geo.setAttribute('color', new THREE.BufferAttribute(a, 3));
@@ -188,7 +170,49 @@ function addInstances(geo, mat, items, { cast = true, receive = true, parent = s
   if (im.instanceColor) im.instanceColor.needsUpdate = true;
   im.castShadow = cast; im.receiveShadow = receive;
   parent.add(im);
+  if (parent === scene && items.length >= 8) registerBatch(im);
   return im;
+}
+
+// r128 submits entire instance batches, even for streets behind the
+// camera. Keep immutable transforms and compact only changed visible sets.
+// Padding covers nearby shadow casters. Dynamic traffic owns its buffers.
+const batches = [], clip = new THREE.Matrix4(), frustum = new THREE.Frustum();
+function registerBatch(mesh) {
+  const matrices = mesh.instanceMatrix.array.slice(), colors = mesh.instanceColor?.array.slice();
+  mesh.geometry.computeBoundingSphere();
+  const transform = new THREE.Matrix4(), bounds = [];
+  for (let i = 0; i < mesh.count; i++) {
+    transform.fromArray(matrices, i * 16);
+    const sphere = mesh.geometry.boundingSphere.clone().applyMatrix4(transform);
+    sphere.radius += mesh.castShadow ? Math.min(85, 6 + sphere.radius * 5) : 2;
+    bounds.push(sphere);
+  }
+  const order = new Int32Array(mesh.count).fill(-1);
+  batches.push(() => {
+    let n = 0, changed = false;
+    for (let i = 0; i < bounds.length; i++) {
+      if (!frustum.intersectsSphere(bounds[i])) continue;
+      if (order[n] !== i) {
+        mesh.instanceMatrix.array.set(matrices.subarray(i * 16, i * 16 + 16), n * 16);
+        if (colors) mesh.instanceColor.array.set(colors.subarray(i * 3, i * 3 + 3), n * 3);
+        order[n] = i;
+        changed = true;
+      }
+      n++;
+    }
+    mesh.count = n;
+    mesh.visible = n > 0;
+    if (changed) {
+      mesh.instanceMatrix.needsUpdate = true;
+      if (colors) mesh.instanceColor.needsUpdate = true;
+    }
+  });
+}
+function cullInstances() {
+  camera.updateMatrixWorld();
+  frustum.setFromProjectionMatrix(clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+  for (const update of batches) update();
 }
 
 /* =====================================================================
@@ -199,7 +223,7 @@ const TEX = {};
 function buildTextures() {
   // Dry-season savanna ground: tired grass with laterite patches (Accra in Harmattan)
   {
-    const c = makeCanvas(512, 512);
+    const size = IS_MOBILE ? 256 : 512, c = makeCanvas(size, size);
     const g1 = hexRGB(0x7f7d4a), g2 = hexRGB(0x9d9564), soil = hexRGB(0x9a6444);
     paintPixels(c, (u, v) => {
       const n = NOISE.fbm(u, v, 4, 5), d = NOISE.fbm(u + 0.3, v + 0.7, 16, 3), s = NOISE.fbm(u, v, 3, 4);
@@ -215,7 +239,7 @@ function buildTextures() {
   }
   // Irrigated lawn with mowing stripes
   {
-    const c = makeCanvas(512, 512);
+    const size = IS_MOBILE ? 256 : 512, c = makeCanvas(size, size);
     const a = hexRGB(0x56782f), b = hexRGB(0x738c3d);
     paintPixels(c, (u, v, x) => {
       const n = NOISE.fbm(u, v, 8, 4), fine = rand();
@@ -245,7 +269,7 @@ function buildTextures() {
     return [b[0] * k, b[1] * k, b[2] * k];
   };
   {
-    const c = makeCanvas(512, 512);
+    const size = IS_MOBILE ? 256 : 512, c = makeCanvas(size, size);
     paintPixels(c, (u, v) => asphaltPixel(u, v));
     TEX.asphalt = texFromCanvas(c);
   }
@@ -502,7 +526,7 @@ function buildTextures() {
  */
 function makeFacade(o) {
   const bays = o.bays || 6, floors = o.floors || 6, bayW = o.bayW || 3, floorH = o.floorH || 3.6;
-  const W = 512, H = Math.round(512 * (floors * floorH) / (bays * bayW));
+  const W = IS_MOBILE ? 256 : 512, H = Math.round(W * (floors * floorH) / (bays * bayW));
   const pxU = W / (bays * bayW), pxV = H / (floors * floorH);
   const map = makeCanvas(W, H), rm = makeCanvas(W, H), em = makeCanvas(W, H);
   const gm = map.getContext('2d'), gr = rm.getContext('2d'), ge = em.getContext('2d');
@@ -559,7 +583,17 @@ const NIGHT_EMISSIVE = []; // { mat, base } — emissive intensities ramp up aft
 
 function std(opts) { return new THREE.MeshStandardMaterial(opts); }
 /** Material whose texture is scaled in metres on worldUV geometry: pass sizeU/sizeV in metres per tile. */
-function tiled(tex, sizeU, sizeV) { const t = tex.clone(); t.needsUpdate = true; t.repeat.set(1 / sizeU, 1 / (sizeV || sizeU)); return t; }
+const tiles = new Map();
+function tiled(tex, u, v = u) {
+  const key = tex.uuid + ':' + u + ':' + v;
+  if (!tiles.has(key)) {
+    const t = tex.clone();
+    t.needsUpdate = true;
+    t.repeat.set(1 / u, 1 / v);
+    tiles.set(key, t);
+  }
+  return tiles.get(key);
+}
 function facadeMat(f, extra = {}) {
   const night = extra.nightLevel || 1.0; extra = Object.assign({}, extra); delete extra.nightLevel;
   const m = std(Object.assign({
@@ -583,7 +617,8 @@ function buildMaterials() {
   };
   MAT.lawn = std({ map: tiled(TEX.lawn, 22), roughness: 0.95 });
   MAT.laterite = std({ map: tiled(TEX.laterite, 6), roughness: 1 });
-  MAT.asphalt = std({ map: tiled(TEX.asphalt, 9), roughness: 0.9 });
+  MAT.asphalt = std({ map: tiled(TEX.asphalt, 9), roughness: 0.84,
+    ...(IS_MOBILE ? {} : { bumpMap: tiled(TEX.asphalt, 9), bumpScale: 0.012 }) });
   MAT.carriage = std({ map: TEX.carriage, roughness: 0.88 });
   MAT.pavers = std({ map: tiled(TEX.pavers, 2), roughness: 0.92 });
   MAT.kerb = std({ map: TEX.kerb, roughness: 0.85 });
@@ -712,6 +747,7 @@ function updateEnvironment() {
   scene.environment = envRT.texture;
   setEnvIntensity(envIntensity);
   if (old) old.dispose();
+  sceneDirty = true;
 }
 const UPDATE_NIGHT = []; // callbacks(nightAmount 0..1)
 
@@ -743,6 +779,7 @@ window.addEventListener('resize', () => {
   fitFov();
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
+  sceneDirty = true;
 });
 
 /* =====================================================================
@@ -820,7 +857,7 @@ function crownGeo(count, len, top, seed) {
   return merge(parts);
 }
 /** Organic canopy: displaced icospheres, vertex-coloured (darker underneath, sun-bleached on top). */
-function canopyGeo(lobes, seed, palette, detail = 2) {
+function canopyGeo(lobes, seed, palette, detail = IS_MOBILE ? 1 : 2) {
   const r = mulberry32(seed), parts = [];
   const cA = col(palette[0]), cB = col(palette[1]), cC = palette[2] ? col(palette[2]) : null;
   for (const L of lobes) {
@@ -901,10 +938,24 @@ function addHedge(x1, z1, x2, z2, h = 1, w = 0.9, y = 0) {
 }
 
 function buildVegetation() {
+  // Contact darkening survives the coarse overview shadow map. All trees
+  // share one tapered alpha texture and a single instanced ground pass.
+  const roots = [];
+  for (const group of [VEG.royal, VEG.coconut, ...VEG.trees]) {
+    const palm = group === VEG.royal || group === VEG.coconut;
+    for (const { p, s } of group) {
+      roots.push({ p: new THREE.Vector3(p.x, 0.024, p.z), s: (palm ? 4 : 9) * s });
+    }
+  }
+  const shade = new THREE.MeshBasicMaterial({
+    map: TEX.glow, color: 0x090a07, opacity: 0.5, transparent: true, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -2,
+  });
+  addInstances(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), shade, roots, { cast: false, receive: false });
   // Royal palm: straight trunk with a mid swelling, glossy green crownshaft, arching crown
   const royalTrunk = taperedTube(new THREE.LineCurve3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 11, 0)), 0.34, 0.25, 12, 10, 0.18);
   const royalShaft = cyl(0.2, 0.26, 2.6, 10, 0, 10.9, 0);
-  const royalCrown = crownGeo(20, 4.7, 13.3, 5);
+  const royalCrown = crownGeo(IS_MOBILE ? 14 : 20, 4.7, 13.3, 5);
   const shaftMat = std({ color: col(0x58733a), roughness: 0.45 });
   const cFrond = { cast: true, receive: true };
   addInstances(royalTrunk, MAT.trunk, VEG.royal);
@@ -915,7 +966,7 @@ function buildVegetation() {
   // Coconut palm: leaning, curved trunk
   const lean = new THREE.QuadraticBezierCurve3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0.4, 5, 0), new THREE.Vector3(1.9, 9.2, 0));
   const cocoTrunk = taperedTube(lean, 0.25, 0.17, 14, 9);
-  const cocoCrown = crownGeo(18, 4.3, 0, 9); cocoCrown.translate(1.9, 9.2, 0);
+  const cocoCrown = crownGeo(IS_MOBILE ? 13 : 18, 4.3, 0, 9); cocoCrown.translate(1.9, 9.2, 0);
   const nuts = merge([0, 1, 2, 3].map((i) => { const g = new THREE.SphereGeometry(0.17, 8, 6); g.translate(1.9 + Math.cos(i * 1.6) * 0.3, 8.95, Math.sin(i * 1.6) * 0.3); return g; }));
   addInstances(cocoTrunk, MAT.trunk, VEG.coconut);
   addInstances(nuts, std({ color: col(0x6b7a2e), roughness: 0.6 }), VEG.coconut);
@@ -928,7 +979,7 @@ function buildVegetation() {
   });
 
   // Shrubs: lumpy icospheres, tinted per instance
-  let sg = new THREE.IcosahedronGeometry(1, 2);
+  let sg = new THREE.IcosahedronGeometry(1, IS_MOBILE ? 1 : 2);
   sg.deleteAttribute('normal'); sg.deleteAttribute('uv'); sg = THREE.BufferGeometryUtils.mergeVertices(sg);
   const sp = sg.attributes.position;
   for (let i = 0; i < sp.count; i++) {
@@ -1370,6 +1421,7 @@ BUILD.push(['Raising Jubilee House', function buildJubilee() {
 
   // Materials
   const cream = std({ map: tiled(TEX.cream, 2.4), color: col(0xfffaf0), roughness: 0.55, emissive: col(0xffd9a0), emissiveIntensity: 0 });
+  if (!IS_MOBILE) { cream.bumpMap = cream.map; cream.bumpScale = 0.007; }
   cream.emissiveMap = cream.map;
   NIGHT_EMISSIVE.push({ mat: cream, base: 0.16 }); // warm uplighting after dark
   const podF = makeFacade({ bays: 8, floors: 3, bayW: 3.6, floorH: 4.2, wall: 0xeee2c8, glass: '#2b2a25', glassTop: '#6d6553', frame: '#8f6c2c', glassY: [0.1, 0.9], mullions: 2, transom: true, litRatio: 0.5 });
@@ -1704,6 +1756,7 @@ BUILD.push(['Setting the temple stones', function buildTemple() {
 
   // Materials: Namibia Pearl granite, uplit after dark
   const granite = std({ map: tiled(TEX.granite, 2.4), color: col(0xdcdad3), roughness: 0.38, metalness: 0.02, emissive: col(0xfff1dc), emissiveIntensity: 0 });
+  if (!IS_MOBILE) { granite.bumpMap = granite.map; granite.bumpScale = 0.009; }
   granite.emissiveMap = granite.map;
   NIGHT_EMISSIVE.push({ mat: granite, base: 0.42 });
   const graniteDark = std({ map: tiled(TEX.granite, 2.4), color: col(0xb9b6ae), roughness: 0.32 });
@@ -2445,6 +2498,8 @@ const INFO = {
 
 function showInfo(key) {
   const d = INFO[key]; if (!d) return;
+  $('facts').open = innerWidth > 900;
+  $('info').scrollTop = 0;
   $('infoK').textContent = d.k; $('infoH').textContent = d.h; $('infoP').textContent = d.p;
   $('infoL').innerHTML = d.l.map(([a, b]) => `<li><b>${a}</b><span>${b}</span></li>`).join('');
   $('info').classList.remove('hide');
@@ -2478,7 +2533,7 @@ function flyTo(p, t, dur = 2.8) {
 }
 /** On tall, narrow screens pull the camera back so the subject still fits across the width. */
 function fitForAspect(p, t) {
-  const k = clamp(0.95 / camera.aspect, 1, 1.45);
+  const k = clamp(0.95 / camera.aspect, 1, 1.85);
   const q = t.clone().add(p.clone().sub(t).multiplyScalar(k));
   q.y += (k - 1) * 12;
   return q;
@@ -2487,6 +2542,10 @@ function setView(key, instant) {
   const v0 = VIEWS[key]; if (!v0) return;
   stopTour();
   const v = { p: fitForAspect(v0.p, v0.t), t: v0.t };
+  if (key === 'jubilee' && camera.aspect < 0.65) {
+    v.t = v.t.clone();
+    v.t.y -= 14;
+  }
   document.querySelectorAll('#dock [data-view]').forEach((b) => {
     const current = b.dataset.view === key;
     b.classList.toggle('on', current); b.setAttribute('aria-pressed', current);
@@ -2804,13 +2863,15 @@ addLabel('Liberation Road', roadPoint(roadTAtZ(-110), 0, 3), true);
 addLabel('Independence Avenue', new THREE.Vector3(ROAD.Xc - 160, 3, ROAD.Zi), true);
 addLabel('Akwaaba footbridge', roadPoint(ROAD.bridgeT, 0, 10), true);
 updateShadowCamera();
+cullInstances();
 renderer.render(scene, camera);
 updateLabels(); drawMini();
 shell.ready();
 window.__ready = true;
 
-let lastFrame, total = 0, nowSecond = 0, frames = 0, slowWindows = 0, tick = 0, lastShadow = -Infinity;
-let sceneDirty = true;
+let lastFrame, total = 0, tick = 0, lastShadow = -Infinity;
+const budget = resolutionBudget(renderer.getPixelRatio(), ratio => renderer.setPixelRatio(ratio));
+
 controls.addEventListener('change', () => { sceneDirty = true; });
 document.querySelector('[data-scene-controls]').addEventListener('click', () => { sceneDirty = true; });
 $('sunSlider').addEventListener('input', () => { sceneDirty = true; });
@@ -2825,34 +2886,31 @@ function loop(now) {
       tour.lastTime = now;
       if (tour.transition) tour.transition.started += raw * 1000;
     }
-    return;
+    if (document.hidden) return;
   }
   const driving = driveMode?.active;
-  const animated = !!(driving || tour || flight || controls.autoRotate || (cityReady && TRAFFIC.enabled));
+  if (controls.autoRotate) controls.autoRotateSpeed = 0.45 * Math.min(0.1, raw) * 60;
+  const animatedCamera = driving || tour || flight || controls.autoRotate;
+  const animated = animatedCamera || (cityReady && TRAFFIC.enabled);
+  controls.dampingFactor = 1 - Math.pow(0.925, Math.min(raw || 1 / 60, 0.1) * 60);
   if (!updateCameraRig(now)) controls.update();
-  if (!animated && !sceneDirty) return;
+  if (!animated && !sceneDirty) { budget(0); return; }
   const dt = Math.min(raw, 0.1);
   total += dt;
   for (const update of UPDATERS) update(dt, total);
-  if (now - lastShadow > 90 || sceneDirty) {
+  // Reuse the snapped sun projection through orbit motion. Keep dynamic
+  // shadows current near street level and during camera transitions.
+  if (driving || animatedCamera || sceneDirty || now - lastShadow > (IS_MOBILE ? 240 : 125)) {
     updateShadowCamera(); renderer.shadowMap.needsUpdate = true;
     lastShadow = now;
   }
+  if (animatedCamera || sceneDirty) cullInstances();
   renderer.render(scene, camera);
   tick++;
   if (!driving && (tick % 3 === 0 || sceneDirty)) updateLabels();
   if ((driving || innerWidth > 900) && (tick % 4 === 0 || sceneDirty)) drawMini();
   sceneDirty = false;
-  nowSecond += raw; frames++;
-  if (nowSecond >= 1.5) {
-    slowWindows = frames / nowSecond < 30 ? slowWindows + 1 : 0;
-    nowSecond = frames = 0;
-    const ratio = renderer.getPixelRatio();
-    if (slowWindows >= 2 && ratio > 0.8) {
-      renderer.setPixelRatio(Math.max(0.8, ratio - 0.2));
-      slowWindows = 0;
-    }
-  }
+  budget(raw);
 }
 requestAnimationFrame(loop);
 
@@ -2885,7 +2943,8 @@ const detailReady = (async () => {
   applyTime(TIME.elevation, true);
   cityReady = true;
   // Warm the driving code while the visitor looks around, so Drive opens without a wait.
-  if (!navigator.connection?.saveData) setTimeout(() => { import('./drive-mode.js?v=12').catch(() => {}); }, 1200);
+  const warmDrive = () => { if (!navigator.connection?.saveData) import('./drive-mode.js?v=13').catch(() => {}); };
+  for (const event of ['pointerenter', 'focus']) $('takeWheel').addEventListener(event, warmDrive, { once: true });
   sceneDirty = true;
 })();
 detailReady.catch(() => { $('driveStatus').textContent = 'Some city details couldn’t load.'; });
@@ -2899,7 +2958,7 @@ async function openDrive(auto = false) {
   button.textContent = 'Opening…';
   loadingDrive = true;
   try {
-    const { mountDrive } = await import('./drive-mode.js?v=12');
+    const { mountDrive } = await import('./drive-mode.js?v=13');
     await detailReady;
     if (!shell.running) return;
     driveMode ??= mountDrive({

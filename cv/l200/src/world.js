@@ -1,3 +1,4 @@
+import { pack } from '../../assets/scene-core.js';
 const texture = (THREE, w, h, draw, srgb = true) => {
   const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h);
   const t = new THREE.CanvasTexture(c); if (srgb) { if ('colorSpace' in t) t.colorSpace = THREE.SRGBColorSpace; else t.encoding = THREE.sRGBEncoding; } t.anisotropy = 8; return t;
@@ -38,27 +39,15 @@ export function mergeStatic(THREE, group, keep = new Set()) {
     if (!buckets.has(o.material)) buckets.set(o.material, []);
     buckets.get(o.material).push(o);
   }
-  const m = new THREE.Matrix4(), n = new THREE.Matrix3(), v = new THREE.Vector3();
+  const m = new THREE.Matrix4();
   for (const [material, meshes] of buckets) {
     if (meshes.length < 2) continue;
-    const pos = [], nor = [], uv = [];
     let shadow = false, receive = false;
-    for (const o of meshes) {
-      const g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry;
-      m.multiplyMatrices(inv, o.matrixWorld); n.getNormalMatrix(m);
-      const p = g.attributes.position, q = g.attributes.normal, t = g.attributes.uv;
-      for (let i = 0; i < p.count; i++) {
-        v.fromBufferAttribute(p, i).applyMatrix4(m); pos.push(v.x, v.y, v.z);
-        v.fromBufferAttribute(q, i).applyMatrix3(n).normalize(); nor.push(v.x, v.y, v.z);
-        uv.push(t.getX(i), t.getY(i));
-      }
+    const geo = pack(THREE, meshes.map(o => {
       shadow ||= o.castShadow; receive ||= o.receiveShadow;
       group.remove(o);
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      return o.geometry.clone().applyMatrix4(m.multiplyMatrices(inv, o.matrixWorld));
+    }));
     const merged = new THREE.Mesh(geo, material); merged.castShadow = shadow; merged.receiveShadow = receive;
     group.add(merged);
   }
@@ -86,7 +75,7 @@ export function buildShowroom({ THREE, quality, reflections, reducedMotion = fal
     x.strokeStyle = 'rgba(18,16,15,.85)'; x.lineWidth = 2; x.strokeRect(1, 1, w - 2, h - 2);
   });
   floorTex.wrapS = floorTex.wrapT = THREE.RepeatWrapping; floorTex.repeat.set(16, 16);
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshPhysicalMaterial({ map: floorTex, roughness: 0.42, metalness: 0, clearcoat: 0.5, clearcoatRoughness: 0.22 }));
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshPhysicalMaterial({ map: floorTex, bumpMap: floorTex, bumpScale: 0.0015, roughness: 0.42, metalness: 0, clearcoat: 0.5, clearcoatRoughness: 0.22 }));
   floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; g.add(floor);
   let mirror = null;
   if (reflections) {
@@ -233,6 +222,14 @@ export function buildShowroom({ THREE, quality, reflections, reducedMotion = fal
     const sb = new THREE.Mesh(new THREE.PlaneGeometry(9.2, 3.8), em(tone, night ? 2.5 : 6)); sb.rotation.x = Math.PI / 2; sb.position.set(0, 8.6, 0.3); s.add(sb);
     const rg = new THREE.Mesh(new THREE.TorusGeometry(5.6, 0.12, 6, 64), em(tone, night ? 2 : 5)); rg.rotation.x = Math.PI / 2; rg.position.y = 9.25; s.add(rg);
     for (const side of [-1, 1]) { const p = new THREE.Mesh(new THREE.PlaneGeometry(8.4, 2.6), em(sunset ? '#ffb27a' : '#eef0f2', night ? 0.8 : 4)); p.position.set(side * 15.7, 6.1, 4.4); p.rotation.y = -side * Math.PI / 2; s.add(p); }
+    // Long strip lights give the doors a narrow shoulder highlight and
+    // a warmer secondary reflection below the beltline. Baked once per mood.
+    for (const side of [-1, 1]) {
+      const strip = new THREE.Mesh(new THREE.PlaneGeometry(11, 0.48), em(side < 0 ? tone : '#d8eaff', night ? 1.4 : 3.8));
+      strip.rotation.y = -side * Math.PI / 2;
+      strip.position.set(side * 8, 2.8, -2);
+      s.add(strip);
+    }
     const sg = new THREE.Mesh(new THREE.PlaneGeometry(8, 2.4), em('#F2E6CF', 2.2)); sg.position.set(SIGN_X, SIGN_Y, -13.5); s.add(sg);
     const wl = new THREE.Mesh(new THREE.BoxGeometry(32, 10, 30), em('#2d2a27', night ? 0.15 : 0.45)); wl.material.side = THREE.BackSide; wl.position.set(0, 5, 1); s.add(wl);
     const fl = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), em('#45413d', night ? 0.2 : 0.55)); fl.rotation.x = -Math.PI / 2; fl.position.y = 0.01; s.add(fl);

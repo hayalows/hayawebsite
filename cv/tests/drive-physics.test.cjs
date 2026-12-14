@@ -8,7 +8,7 @@ function importSource(file) {
     .then((source) => import('data:text/javascript;base64,' + source.toString('base64')));
 }
 
-const modules = Promise.all([importSource('physics.js'), importSource('vehicles.js')]);
+const modules = Promise.all([importSource('physics.js'), import('../l200/src/vehicles.js')]);
 const neutral = { throttle: 0, brake: 0, steer: 0, handbrake: false };
 const step = 1 / 120;
 
