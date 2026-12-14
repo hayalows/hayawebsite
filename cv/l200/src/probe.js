@@ -4,7 +4,7 @@
 export async function loadProbe(THREE) {
   if (!window.DecompressionStream) return null;
   try {
-    const response = await fetch('/l200/studio-probe.bin?v=1');
+    const response = await fetch('/l200/studio-probe.bin?v=2');
     if (!response.ok) return null;
     const stream = response.body.pipeThrough(new DecompressionStream('deflate'));
     const src = new Uint8Array(await new Response(stream).arrayBuffer());

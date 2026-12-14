@@ -1,4 +1,5 @@
 import { pack } from '../../assets/scene-core.js';
+import { installLook } from '../../assets/lookdev.js';
 const texture = (THREE, w, h, draw, srgb = true) => {
   const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h);
   const t = new THREE.CanvasTexture(c); if (srgb) { if ('colorSpace' in t) t.colorSpace = THREE.SRGBColorSpace; else t.encoding = THREE.sRGBEncoding; } t.anisotropy = 8; return t;
@@ -206,10 +207,27 @@ export function buildShowroom({ THREE, quality, reflections, reducedMotion = fal
   const key = new THREE.SpotLight(0xffffff, 40, 30, 0.55, 0.9, 1.5); key.position.set(2.5, 9, 3); key.target.position.set(0, 0, 0);
   key.castShadow = true; key.shadow.mapSize.set(quality === 'low' ? 1024 : 2048, quality === 'low' ? 1024 : 2048); key.shadow.bias = -0.0002; key.shadow.normalBias = 0.02; key.shadow.radius = 6;
   lights.add(key, key.target);
-  const rim = new THREE.SpotLight(0xdfe8ff, 70, 30, 0.7, 0.8, 1.5); rim.position.set(-6, 7, -7); lights.add(rim, rim.target);
-  const fill = new THREE.SpotLight(0xffe6c8, 30, 30, 0.8, 0.9, 1.5); fill.position.set(7, 4, 8); lights.add(fill, fill.target);
+  // The rim, fill and sign glow also live in the reflection environment below as large emitters
+  // (studio flags), so the paint reflects soft sources. On the light engine (weaker GPUs, shaders
+  // compiled one at a time) they are not real lamps: each light removed shrinks every lit shader,
+  // and first-visit compile time on Windows fell by about 30 %. The modern engine compiles in
+  // parallel and runs on capable GPUs, so it keeps them as lamps for the diffuse modelling.
   const hemi = new THREE.HemisphereLight(0xc9ccd0, 0x2a2420, 0.5); lights.add(hemi);
-  const signGlow = new THREE.PointLight(0xffe2b8, 18, 14, 2); signGlow.position.set(SIGN_X, SIGN_Y, -12.5); lights.add(signGlow);
+  let rim = null, fill = null, signGlow = null, wash = null;
+  if (!reflections) {
+    // The sign's warm spill on the oak, as an additive wash instead of a point light.
+    const washTex = texture(THREE, 128, 128, (x, w, h) => {
+      const gr = x.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
+      gr.addColorStop(0, '#fff'); gr.addColorStop(0.4, 'rgba(255,255,255,.45)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+      x.fillStyle = gr; x.fillRect(0, 0, w, h);
+    }, false);
+    wash = new THREE.Mesh(new THREE.PlaneGeometry(15, 9), new THREE.MeshBasicMaterial({ color: '#ffb877', map: washTex, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
+    wash.position.set(SIGN_X, SIGN_Y - 0.6, -13.64); g.add(wash);
+  } else {
+    rim = new THREE.SpotLight(0xdfe8ff, 70, 30, 0.7, 0.8, 1.5); rim.position.set(-6, 7, -7); lights.add(rim, rim.target);
+    fill = new THREE.SpotLight(0xffe6c8, 30, 30, 0.8, 0.9, 1.5); fill.position.set(7, 4, 8); lights.add(fill, fill.target);
+    signGlow = new THREE.PointLight(0xffe2b8, 18, 14, 2); signGlow.position.set(SIGN_X, SIGN_Y, -12.5); lights.add(signGlow);
+  }
 
   mergeStatic(THREE, g, new Set([floor, soft, sweep, halo]));
 
@@ -230,7 +248,11 @@ export function buildShowroom({ THREE, quality, reflections, reducedMotion = fal
       strip.position.set(side * 8, 2.8, -2);
       s.add(strip);
     }
-    const sg = new THREE.Mesh(new THREE.PlaneGeometry(8, 2.4), em('#F2E6CF', 2.2)); sg.position.set(SIGN_X, SIGN_Y, -13.5); s.add(sg);
+    const sg = new THREE.Mesh(new THREE.PlaneGeometry(8, 2.4), em('#F2E6CF', night ? 3.4 : 2.2)); sg.position.set(SIGN_X, SIGN_Y, -13.5); s.add(sg);
+    // Rim and fill flags: large soft sources aimed at the turntable, where the spot lamps used to hang.
+    const flag = (w, h, x, y, z, c, i) => { const f = new THREE.Mesh(new THREE.PlaneGeometry(w, h), em(c, i)); f.position.set(x, y, z); f.lookAt(0, 0.9, 0); s.add(f); };
+    flag(4.2, 2.6, -6, 7, -7, sunset ? '#ff9a5a' : night ? '#8ea4e8' : '#dfe8ff', night ? 5 : 7.5);
+    flag(5, 3, 7, 4, 8, '#ffe6c8', night ? 0.9 : 3.2);
     const wl = new THREE.Mesh(new THREE.BoxGeometry(32, 10, 30), em('#2d2a27', night ? 0.15 : 0.45)); wl.material.side = THREE.BackSide; wl.position.set(0, 5, 1); s.add(wl);
     const fl = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), em('#45413d', night ? 0.2 : 0.55)); fl.rotation.x = -Math.PI / 2; fl.position.y = 0.01; s.add(fl);
     return s;
@@ -245,20 +267,22 @@ export function buildShowroom({ THREE, quality, reflections, reducedMotion = fal
     softM.emissiveIntensity = base.soft * at(0, 0.35);
     ringM.emissiveIntensity = base.ring * at(0.12, 0.45);
     sideM.emissiveIntensity = base.side * at(0.25, 0.6);
-    key.intensity = base.key * at(0.05, 0.5); fill.intensity = base.fill * at(0.25, 0.65); rim.intensity = base.rim * at(0.35, 0.75);
+    key.intensity = base.key * at(0.05, 0.5);
+    if (wash) wash.material.opacity = base.wash * on(0.65, 1);
+    if (rim) { fill.intensity = base.fill * at(0.25, 0.65); rim.intensity = base.rim * at(0.35, 0.75); signGlow.intensity = base.signGlow * on(0.65, 1); }
     hemi.intensity = base.hemi * (0.25 + 0.75 * at(0, 0.6));
     ledM.emissiveIntensity = base.led * on(0.5, 0.8);
-    signM.emissiveIntensity = base.sign * on(0.65, 1); signGlow.intensity = base.signGlow * on(0.65, 1);
+    signM.emissiveIntensity = base.sign * on(0.65, 1);
   }
   function setMood(mood) {
     const night = mood === 'night', sunset = mood === 'sunset';
     key.color.set(sunset ? '#ffc890' : night ? '#cdd6f5' : '#ffffff');
-    rim.color.set(sunset ? '#ff9a5a' : night ? '#8ea4e8' : '#dfe8ff');
+    rim?.color.set(sunset ? '#ff9a5a' : night ? '#8ea4e8' : '#dfe8ff');
     softM.emissive.set(sunset ? '#ffdcb4' : night ? '#c3d2ff' : '#fff8ee'); sideM.emissive.set(sunset ? '#ffc79a' : '#f4efe6');
     Object.assign(base, {
       key: night ? 14 : sunset ? 34 : 40, rim: night ? 55 : 70, fill: night ? 6 : 30, hemi: night ? 0.18 : 0.5,
       soft: night ? 0.45 : 1.6, ring: night ? 0.5 : 1.2, side: night ? 0.1 : sunset ? 0.3 : 0.35,
-      led: night ? 2.6 : 1.6, sign: night ? 4 : 2.4, signGlow: night ? 26 : 18,
+      led: night ? 2.6 : 1.6, sign: night ? 4 : 2.4, signGlow: night ? 26 : 18, wash: night ? 0.8 : sunset ? 0.7 : 0.62,
     });
     wallM.color.set(night ? '#17191e' : sunset ? '#3a2f27' : '#2d2a27');
     apply();
@@ -281,6 +305,7 @@ export function buildShowroom({ THREE, quality, reflections, reducedMotion = fal
 
 // ------------------------------------------------------------------ proving ground
 export function buildCourse({ THREE, quality }) {
+  const look = installLook(THREE);
   const tex = texture.bind(null, THREE), Sky = THREE.Sky;
   const g = new THREE.Group(); g.name = 'course'; g.visible = false;
   const clickables = [], circles = [], R = rng(42);
@@ -531,8 +556,17 @@ export function buildCourse({ THREE, quality }) {
     head.position.copy(base).addScaledVector(n, -0.6).setY(8); head.rotation.y = Math.atan2(n.x, n.z); g.add(head); lampHeads.push(head);
     circles.push({ x: base.x, z: base.z, r: 0.2 });
   }
-  const lampLights = [];
-  for (let k = 0; k < 3; k++) { const L = new THREE.PointLight(0xffd9a0, 0, 26, 1.6); L.position.copy(lampHeads[k * 3].position).setY(7.6); g.add(L); lampLights.push(L); }
+  // Lamp light reaches the road as additive pools, not point lights: one draw call for all seven,
+  // and no extra light in every lit shader (or a recompile when night falls).
+  const poolTex = tex(128, 128, (x, w, h) => {
+    const gr = x.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
+    gr.addColorStop(0, '#fff'); gr.addColorStop(0.35, 'rgba(255,255,255,.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    x.fillStyle = gr; x.fillRect(0, 0, w, h);
+  }, false);
+  const poolG = new THREE.PlaneGeometry(13, 13); poolG.rotateX(-Math.PI / 2);
+  const pools = new THREE.InstancedMesh(poolG, new THREE.MeshBasicMaterial({ color: '#ffcf8a', map: poolTex, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -3 }), lampHeads.length);
+  lampHeads.forEach((h, i) => pools.setMatrixAt(i, new THREE.Matrix4().makeTranslation(h.position.x, 0.05, h.position.z)));
+  pools.visible = false; pools.renderOrder = 2; g.add(pools);
 
   // Distance boards sit on the outside of the approach and face the oncoming driver.
   const boardPost = new THREE.BoxGeometry(0.08, 1.15, 0.08);
@@ -569,7 +603,10 @@ export function buildCourse({ THREE, quality }) {
     sun.intensity = mood === 'night' ? 0.05 : mood === 'sunset' ? 1.9 : 2.7; sun.color.set(mood === 'sunset' ? '#ffb27a' : mood === 'night' ? '#8aa0d8' : '#fff4e6');
     hemi.intensity = mood === 'night' ? 0.14 : mood === 'sunset' ? 0.3 : 0.45; hemi.color.set(mood === 'night' ? '#38456a' : '#cfe3ff');
     for (const h of lampHeads) h.material.emissiveIntensity = mood === 'night' ? 4 : 0;
-    for (const L of lampLights) L.intensity = mood === 'night' ? 120 : 0;
+    pools.visible = mood === 'night'; pools.material.opacity = 0.42;
+    // Ground haze about 40 m deep: the far hills sit in it, the sky above stays clear.
+    look.setAtmosphere({ density: mood === 'night' ? 0.0042 : mood === 'sunset' ? 0.0034 : 0.0024, height: 40, base: 0, scatter: 1 });
+    look.setSun(sunDir, sun.color, mood === 'night' ? 0 : mood === 'sunset' ? 1.1 : 0.45);
   }
   function follow(p) { sun.position.copy(p).addScaledVector(sunDir.y > 0.05 ? sunDir : new THREE.Vector3(0.3, 1, 0.2).normalize(), 120); sun.target.position.copy(p); }
   function envScene(mood) {

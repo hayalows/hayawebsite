@@ -1,9 +1,11 @@
 import { pack, resolutionBudget } from '../assets/scene-core.js';
-import './engine.min.js';
+import { installLook } from '../assets/lookdev.js';
+import './engine.min.js?v=2';
 import { sampleArc } from './motion.js?v=2';
 
 export async function startAccra(shell) {
 const THREE = window.THREE;
+const LOOK = installLook(THREE);
 /* =====================================================================
    01 · CORE — renderer, camera, controls, helpers, procedural textures,
    material library, sky / sun / environment lighting, following shadows.
@@ -608,13 +610,13 @@ function facadeMat(f, extra = {}) {
 function buildMaterials() {
   MAT.ground = std({ map: TEX.ground, roughness: 0.97, metalness: 0 });
   MAT.ground.map.repeat.set(1 / 36, 1 / 36);
-  MAT.ground.onBeforeCompile = (sh) => {
+  LOOK.extend(MAT.ground, 'ground', (sh) => {
     sh.uniforms.macroMap = { value: TEX.macro };
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D macroMap;')
       .replace('#include <map_fragment>', `#include <map_fragment>
         float mac = texture2D(macroMap, vUv * 0.031).r * 0.6 + texture2D(macroMap, vUv * 0.11).r * 0.4;
         diffuseColor.rgb *= mix(0.72, 1.22, mac);`);
-  };
+  });
   MAT.lawn = std({ map: tiled(TEX.lawn, 22), roughness: 0.95 });
   MAT.laterite = std({ map: tiled(TEX.laterite, 6), roughness: 1 });
   MAT.asphalt = std({ map: tiled(TEX.asphalt, 9), roughness: 0.84,
@@ -652,14 +654,14 @@ function buildMaterials() {
   MAT.frond = std({ map: TEX.frond, alphaTest: 0.32, side: THREE.DoubleSide, roughness: 0.8 });
   MAT.frondDepth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: TEX.frond, alphaTest: 0.32 });
   MAT.shrub = std({ color: 0xffffff, map: TEX.shrub, roughness: 0.88 });
-  MAT.shrub.onBeforeCompile = (sh) => {
+  LOOK.extend(MAT.shrub, 'shrub', (sh) => {
     // instance colour tints only the blossom spots; leaves stay green
     sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', `
       #if defined( USE_COLOR ) || defined( USE_INSTANCING_COLOR )
         float bloom = smoothstep(0.25, 0.55, texelColor.b);
         diffuseColor.rgb = mix(diffuseColor.rgb * mix(vec3(1.0), vColor, 0.25), vColor * 0.95, bloom);
       #endif`);
-  };
+  });
   MAT.vcolor = std({ vertexColors: true, roughness: 0.7, metalness: 0.05 });
 }
 
@@ -734,6 +736,10 @@ function setSunElevation(elev, refreshEnv) {
   sky.material.uniforms.hazeColor.value.copy(fc).convertSRGBToLinear();
   renderer.shadowMap.needsUpdate = true;
   scene.fog.density = lerp(0.00042, 0.00062, low) + (1 - day) * 0.0002;
+  // Height fog: a Harmattan haze layer about 150 m deep. Low streets fade into it, rooftops and
+  // the Jubilee House seat rise out of it, and the air glows on the side facing the sun.
+  LOOK.setAtmosphere({ density: lerp(0.00056, 0.0009, low) + (1 - day) * 0.0003, height: 150, base: 0, scatter: 1 });
+  LOOK.setSun(sunDir, sun.color, lerp(0.22, 0.75, low) * day);
   envIntensity = lerp(0.95, 0.55, low) * lerp(0.6, 1, day);
 
   NIGHT_EMISSIVE.forEach((e) => { e.mat.emissiveIntensity = e.base * TIME.night; });
@@ -2943,7 +2949,7 @@ const detailReady = (async () => {
   applyTime(TIME.elevation, true);
   cityReady = true;
   // Warm the driving code while the visitor looks around, so Drive opens without a wait.
-  const warmDrive = () => { if (!navigator.connection?.saveData) import('./drive-mode.js?v=13').catch(() => {}); };
+  const warmDrive = () => { if (!navigator.connection?.saveData) import('./drive-mode.js?v=14').catch(() => {}); };
   for (const event of ['pointerenter', 'focus']) $('takeWheel').addEventListener(event, warmDrive, { once: true });
   sceneDirty = true;
 })();
@@ -2958,7 +2964,7 @@ async function openDrive(auto = false) {
   button.textContent = 'Opening…';
   loadingDrive = true;
   try {
-    const { mountDrive } = await import('./drive-mode.js?v=13');
+    const { mountDrive } = await import('./drive-mode.js?v=14');
     await detailReady;
     if (!shell.running) return;
     driveMode ??= mountDrive({

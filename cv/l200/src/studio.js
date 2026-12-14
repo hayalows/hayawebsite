@@ -4,7 +4,7 @@ import { buildShowroom, buildCourse } from './world.js';
 import { adaptLegacyThree } from './legacy.js';
 import { chooseEngine } from './engine-choice.js';
 
-import { buildVehicle, SPECS, VehicleAudio, DriveController, makeCollider, createHud, createTouch, createDriveBar, veil, paintNavMap, DRIVE_HINT, HUD_CSS } from '/l200/pkm-drive.js?v=12';
+import { buildVehicle, SPECS, VehicleAudio, DriveController, makeCollider, createHud, createTouch, createDriveBar, veil, paintNavMap, DRIVE_HINT, HUD_CSS } from '/l200/pkm-drive.js?v=13';
 
 export async function startStudio(shell) {
 const $ = (s, r = document) => r.querySelector(s);
@@ -23,8 +23,8 @@ const compact = matchMedia('(max-width: 900px)');
 const engine = window.__pkmEngine || chooseEngine(quality);
 const high = engine === 'modern';
 async function loadGraphics() {
-  if (high) return (await import('/l200/studio-high.js?v=2')).graphics;
-  await import('/accra3d/engine.min.js');
+  if (high) return (await import('/l200/studio-high.js?v=3')).graphics;
+  await import('/accra3d/engine.min.js?v=2');
   return adaptLegacyThree(window.THREE);
 }
 const THREE = await loadGraphics();
@@ -88,6 +88,7 @@ function parkShowroom() {
   }
   const o = cars[otherId()]; // the other car waits beside the turntable; click it to swap
   if (o) { showroom.group.add(o.root); o.root.position.set(-9.2, 0, 1.5); o.root.rotation.set(0, 0.6, 0); }
+  for (const p of Object.values(cars)) p.setLightsActive(p === v);
   syncEnvIntensity();
 }
 
@@ -133,7 +134,7 @@ const hud = createHud($('#stage'));
 const drive = new DriveController({ THREE, scene, camera, dom: canvas, vehicle: car(), audio, env, onEvent });
 createTouch($('#stage'), drive);
 const driveBar = createDriveBar($('#stage'), drive, {
-  exitLabel: 'Showroom', onExit: () => veil(() => setMode('showroom')),
+  exitLabel: 'Showroom', onExit: () => switchMode('showroom'),
   resetLabel: 'Reset car and cones', onReset: () => { drive.recover(); resetCones(); },
 });
 if (params.has('debug')) window.__pkm = { camera, controls, drive, renderer, scene, showroom, car: () => car(), get course() { return course; } };
@@ -333,8 +334,8 @@ $('#driveBtn').addEventListener('click', () => {
   if (!audio.muted) void audio.unlock().catch(() => {});
   requestAnimationFrame(() => requestAnimationFrame(() => {
     if (!shell.running) return;
-    void veil(() => {
-      try { setMode('drive'); }
+    void veil(async () => {
+      try { setMode('drive'); await warmShaders(); }
       catch { toast('The track couldn’t open', 'Try again or drive through Accra.'); }
       finally { $('#driveBtn').disabled = false; $('#driveBtn').textContent = 'Test track'; }
     });
@@ -343,7 +344,7 @@ $('#driveBtn').addEventListener('click', () => {
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   if (!$('#secrets').hidden) { setSecrets(false); $('#secretsBtn').focus(); }
-  else if (mode === 'drive') void veil(() => setMode('showroom'));
+  else if (mode === 'drive') void switchMode('showroom');
   else if ($('#panel').dataset.open === 'true' && compact.matches) { setPanel(false); $('#panelToggle').focus(); }
   else if (interiorOn) flyTo('hero');
 });
@@ -495,7 +496,27 @@ const budget = resolutionBudget(renderer.getPixelRatio(), ratio => {
   renderer.setPixelRatio(ratio);
   resize();
 });
+// three.js keys programs on the render target: drawing to the screen applies tone mapping, while
+// the floor mirror and the night composer draw into targets without it. Compile every variant the
+// next frames will use, in parallel, while the loader or the veil covers the canvas, and draw
+// nothing until they are ready. Compiling for the screen alone left the mirror's whole set to
+// compile synchronously on the first frame (about 8 s on an Intel UHD 620).
+let warming = false;
+async function warmShaders() {
+  if (!renderer.compileAsync) return; // the legacy engine compiles on first use
+  const previous = renderer.getRenderTarget(), jobs = [];
+  const targets = [composer && bloom.enabled ? composer.readBuffer : null];
+  if (showroom.group.visible && showroom.mirror) targets.push(showroom.mirror.getRenderTarget());
+  warming = true;
+  try {
+    for (const target of targets) { renderer.setRenderTarget(target); jobs.push(renderer.compileAsync(scene, camera)); }
+    renderer.setRenderTarget(previous);
+    await Promise.all(jobs);
+  } catch {} finally { renderer.setRenderTarget(previous); warming = false; }
+}
+const switchMode = (m) => veil(async () => { setMode(m); await warmShaders(); });
 function render(dt) {
+  if (warming) return;
   if (composer && bloom.enabled) composer.render(dt);
   else renderer.render(scene, camera);
 }
@@ -575,7 +596,8 @@ if (compact.matches) {
 controls.update();
 // compile every shader behind the loader so the first seconds do not stutter
 shell.progress('Preparing the paint and lights…');
-try { if (renderer.compileAsync) await renderer.compileAsync(scene, camera); } catch {}
+if (params.get('mode') === 'drive') { shell.progress('Opening the test track…'); setMode('drive', false); }
+await warmShaders();
 render(0);
 if (!shell.running) return;
 syncToggles();
@@ -586,9 +608,6 @@ showroom.firstSweep(performance.now() + 1200); // the room opens fully lit, then
 if (!compact.matches && !store.get('pkm.drive.tip', false)) {
   setTimeout(() => toast('Tip', 'Click a door, the bonnet or the PKM sign.'), 1200);
   store.set('pkm.drive.tip', true);
-}
-if (params.get('mode') === 'drive') {
-  requestAnimationFrame(() => { if (shell.running) setMode('drive', false); });
 }
 requestAnimationFrame(loop);
 

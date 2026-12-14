@@ -59,5 +59,6 @@ export const graphics = {
   TorusGeometry: THREE.TorusGeometry,
   Vector2: THREE.Vector2,
   Vector3: THREE.Vector3,
+  Vector4: THREE.Vector4,
   WebGLRenderer: THREE.WebGLRenderer,
 };

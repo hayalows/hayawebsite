@@ -15,7 +15,7 @@ import {
   QuadraticBezierCurve3, Quaternion, RGBADepthPacking, Raycaster, RepeatWrapping,
   RingGeometry, Scene, ShaderMaterial, Shape, ShapeGeometry, SphereGeometry, SpotLight,
   TorusGeometry, TubeGeometry, Vector2, Vector3, WebGLRenderer, sRGBEncoding,
-  DataTexture, CubeUVReflectionMapping, RGBEEncoding, NearestFilter,
+  DataTexture, CubeUVReflectionMapping, RGBEEncoding, NearestFilter, Matrix3, Vector4,
 } from 'three128';
 window.THREE = { OrbitControls, Sky, BufferGeometryUtils,
   ACESFilmicToneMapping, AdditiveBlending, BackSide, BoxGeometry, BufferAttribute,
@@ -29,5 +29,5 @@ window.THREE = { OrbitControls, Sky, BufferGeometryUtils,
   QuadraticBezierCurve3, Quaternion, RGBADepthPacking, Raycaster, RepeatWrapping,
   RingGeometry, Scene, ShaderMaterial, Shape, ShapeGeometry, SphereGeometry, SpotLight,
   TorusGeometry, TubeGeometry, Vector2, Vector3, WebGLRenderer, sRGBEncoding,
-  DataTexture, CubeUVReflectionMapping, RGBEEncoding, NearestFilter,
+  DataTexture, CubeUVReflectionMapping, RGBEEncoding, NearestFilter, Matrix3, Vector4,
 };
