@@ -156,6 +156,12 @@ function* bakeSteps(THREE, vehicle, compact, stats) {
   yield* bake(THREE, all.filter((it) => !inWheel(it.mesh)), vox, { reach: compact ? 0.7 : 0.8, ground: 0, strength: 1.35 }, done, stats);
 }
 
+// Bakes wait for this before their first slice. A page that compiles shaders on start-up holds it
+// until the compile is done, so the bake does not compete with the compile for the CPU.
+let gate = Promise.resolve();
+/** Hold every sliced bake (already captured or not) until `promise` settles. */
+export function holdOcclusion(promise) { gate = Promise.resolve(promise).catch(() => {}); }
+
 /**
  * Bake occlusion into every lit mesh of a vehicle built by buildVehicle, while the car is still at
  * rest at the origin with its doors shut (the matrices are captured on the first step).
@@ -190,6 +196,7 @@ export function bakeVehicleOcclusion(THREE, vehicle, { compact = false, sliceMs 
       if (finished) { stats.wallMs = performance.now() - t0; resolve(stats); }
       else setTimeout(run, 16);
     };
-    setTimeout(run, 16);
+    const waitFor = gate;
+    waitFor.then(() => setTimeout(run, 16));
   });
 }
