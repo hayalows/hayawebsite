@@ -1,4 +1,6 @@
 import { pack } from '../../assets/scene-core.js';
+import { installLook } from '../../assets/lookdev.js';
+import { bakeVehicleOcclusion } from './occlusion.js';
 // PKM Motors vehicle builder.
 // Original designs: the PKM Volta (double-cab diesel pickup) and the
 // PKM Regent (full-size luxury V8 SUV). Units are metres.
@@ -70,8 +72,7 @@ export function buildVehicle(THREE, id, opts = {}) {
   // The effect fades out where flakes would be smaller than a pixel, so it never shimmers.
   const flake = { value: S.paints[0].metal > 0.5 ? 0.32 : 0.1 };
   paint.extensions = { derivatives: true };
-  paint.customProgramCacheKey = () => 'pkm-flake';
-  paint.onBeforeCompile = (shader) => {
+  installLook(THREE).extend(paint, 'flake', (shader) => {
     shader.uniforms.uFlake = flake;
     shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vFlakePos;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFlakePos = position;');
@@ -84,7 +85,7 @@ export function buildVehicle(THREE, id, opts = {}) {
         float fade = 1.0 - smoothstep(0.4, 1.0, length(fwidth(fp)));
         normal = normalize(normal + rnd * uFlake * fade);
       }`);
-  };
+  });
   const M = {
     paint,
     black: new THREE.MeshStandardMaterial({ color: col('#121314'), roughness: 0.55, metalness: 0.1 }),
@@ -728,7 +729,10 @@ export function buildVehicle(THREE, id, opts = {}) {
   const floor = boxAt(cowlX - cabRearX - 0.2, 0.02, W - 0.25, (cowlX + cabRearX) / 2, S.sill + 0.05, 0, M.trim, interior);
   const headliner = boxAt(cowlX - ghRearBase - 0.7, 0.02, ghW - 0.35, (wsTopX + roofRearX) / 2, roof - 0.12, 0, M.leather, interior);
   headliner.material = new THREE.MeshStandardMaterial({ color: col(isV8 ? '#cdbfae' : '#3c3d3e'), roughness: 0.9 });
-  const cabinLight = new THREE.PointLight(0xffe9cc, 0, 2.6, 1.5); cabinLight.position.set(seatX - 0.2, roof - 0.25, 0); interior.add(cabinLight);
+  // Dome lamp: an emissive diffuser, not a point light. Every extra real light is compiled into
+  // every lit shader in the scene, so cabin and brake glows are drawn, not simulated.
+  const domeM = new THREE.MeshStandardMaterial({ color: col('#d8d2c6'), emissive: col('#ffe9cc'), emissiveIntensity: 0, roughness: 0.4 });
+  boxAt(0.16, 0.012, 0.3, seatX - 0.2, roof - 0.135, 0, domeM, interior).castShadow = false;
   const ambient = boxAt(0.01, 0.006, W - 0.45, dashX - 0.2, belt - 0.02, 0, new THREE.MeshStandardMaterial({ color: col('#BBA783'), emissive: col('#BBA783'), emissiveIntensity: 0 }), interior);
   const mirror = rbox(0.043, 0.075, 0.25, 0.02, M.black, interior);
   mirror.position.set(wsTopX - 0.13, roof - 0.185, 0.02);
@@ -822,8 +826,17 @@ export function buildVehicle(THREE, id, opts = {}) {
       body.add(sl, sl.target); headLights.push(sl);
     }
   }
-  const rearGlow = opts.lights !== false ? new THREE.PointLight(0xff2010, 0, 4, 2) : null;
-  if (rearGlow) { rearGlow.position.set(xR - 0.4, 0.8, 0); body.add(rearGlow); }
+  // Brake glow on the ground behind the car: an additive decal instead of a point light.
+  const glowTex = new THREE.CanvasTexture(canvas(128, 64, (g, w, h) => {
+    const gr = g.createRadialGradient(w * 0.08, h / 2, 2, w * 0.08, h / 2, w * 0.92);
+    gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.35, 'rgba(255,255,255,.35)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, w, h);
+  }));
+  const rearGlow = new THREE.Mesh(new THREE.PlaneGeometry(2.6, W * 1.15), new THREE.MeshBasicMaterial({
+    color: col('#ff2a14'), map: glowTex, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
+  }));
+  rearGlow.rotation.set(-Math.PI / 2, 0, Math.PI); rearGlow.position.set(xR - 1.25, 0.018, 0); rearGlow.renderOrder = 3; rearGlow.visible = false;
+  car.add(rearGlow);
 
   // collect indicator materials per side (cloned so each side blinks alone)
   const indMats = { '-1': M.amber.clone(), '1': M.amber.clone() };
@@ -887,6 +900,8 @@ export function buildVehicle(THREE, id, opts = {}) {
     paint.roughness = metal > 0.5 ? 0.30 : 0.37;
     paint.clearcoatRoughness = metal > 0.5 ? 0.095 : 0.12;
   }
+  // A parked car takes its lamps out of the scene, so the light count (and every compiled shader) stays the same.
+  function setLightsActive(active) { for (const l of headLights) l.visible = active; }
   function togglePanel(name, force) {
     const p = panels[name]; if (!p) return false;
     if (name.startsWith('mirror')) { p.userData.target = (force ?? !p.userData.target) ? 1 : 0; return !!p.userData.target; }
@@ -914,7 +929,7 @@ export function buildVehicle(THREE, id, opts = {}) {
     const brake = state.brake;
     M.tail.emissiveIntensity = brake ? 5 : (state.head || s.engine) ? 1.2 : 0.15;
     brakeMat.emissiveIntensity = brake ? 6 : 0.05;
-    if (rearGlow) rearGlow.intensity = brake ? 2.5 * LS * 10 : 0;
+    rearGlow.material.opacity = brake ? (s.night ? 0.5 : 0.12) : 0; rearGlow.visible = brake;
     M.reverse.emissiveIntensity = state.reverse ? 4 : 0;
     blinkT += dt;
     const on = (blinkT % 0.74) < 0.4;
@@ -922,7 +937,7 @@ export function buildVehicle(THREE, id, opts = {}) {
     indMats['-1'].emissiveIntensity = L ? 6 : 0;
     indMats['1'].emissiveIntensity = R ? 6 : 0;
     ambient.material.emissiveIntensity = s.engine ? 1.5 : 0;
-    cabinLight.intensity = state.interiorGlow ? (nightish ? 2.6 : 1.6) * LS : 0;
+    domeM.emissiveIntensity = state.interiorGlow ? (nightish ? 2.4 : 1.2) : 0;
     return (state.left || state.right || state.hazard) ? on : null;
   }
   const easeOut = (t) => 1 - Math.pow(1 - t, 3);
@@ -953,10 +968,13 @@ export function buildVehicle(THREE, id, opts = {}) {
     clusterTex.needsUpdate = true;
   }
 
-  return {
+  const vehicle = {
     spec: S, root, car, body, wheels, steer, interior, panels, clickable, state, materials: M,
-    setPaint, togglePanel, update, drawCluster, drawNav, setCabinView,
+    setPaint, togglePanel, update, drawCluster, drawNav, setCabinView, setLightsActive,
     driverEye: new THREE.Vector3(seatX - 0.12, Math.min(roof - 0.19, belt + 0.36), -0.38), // ahead of the headrest
     dims: { length: xF - xR, width: W, height: roof, front: xF, rear: xR },
   };
+  // Baked ambient occlusion, sliced over idle frames so it never holds up the first picture.
+  vehicle.occlusion = opts.occlusion === false ? Promise.resolve(null) : bakeVehicleOcclusion(THREE, vehicle, { compact, sliceMs: opts.occlusionSliceMs ?? 6 });
+  return vehicle;
 }

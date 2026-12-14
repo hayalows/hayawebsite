@@ -107,3 +107,42 @@ test('city brakes use available grip on straights and retain cornering stability
     }
   }
 });
+
+test('cornering loads the outside tyres and load sensitivity lowers the grip limit', async () => {
+  const [{ createDynamics, stepDynamics }, { SPECS }] = await modules;
+  const corner = (k) => {
+    const car = createDynamics({ ...SPECS.volta, loadSensitivity: k });
+    car.engine = true; car.vx = 22; car.gear = 4;
+    let peak = 0;
+    for (let i = 0; i < 2.5 / step; i++) {
+      stepDynamics(car, { ...neutral, steer: 1, throttle: 0.5 }, {}, step);
+      peak = Math.max(peak, Math.abs(car.ay));
+    }
+    return { car, peak };
+  };
+  const { car, peak } = corner(undefined);
+  // steering left (+): the right-hand tyres carry the load, the left ones lighten
+  assert.ok(car.loads.fr > 1.2 && car.loads.rr > 1.1, JSON.stringify(car.loads));
+  assert.ok(car.loads.fl < 0.8 && car.loads.rl < 0.9, JSON.stringify(car.loads));
+  // the front anti-roll bar takes the larger share of the transfer
+  assert.ok(car.loads.fr - car.loads.fl > car.loads.rr - car.loads.rl);
+  const linear = corner(0).peak;
+  assert.ok(peak < linear * 0.99, `limit ${peak.toFixed(2)} vs ${linear.toFixed(2)} m/s²`);
+  assert.ok(peak > linear * 0.85, 'load sensitivity should trim the limit, not remove it');
+});
+
+test('a wheel pair on grass gives that side less grip (split surface)', async () => {
+  const [{ createDynamics, stepDynamics }, { SPECS }] = await modules;
+  const asphalt = { height: 0, mu: 1, rough: 0, name: 'asphalt' }, grass = { height: 0, mu: 0.55, rough: 0, name: 'grass' };
+  const run = (leftOnGrass) => {
+    const car = createDynamics(SPECS.volta);
+    car.engine = true; car.vx = 20; car.gear = 4;
+    // the car's left is +X at yaw 0; keep it straight and read which way braking pulls it
+    const env = { tyreContact: (x) => (leftOnGrass && x > car.x ? grass : asphalt) };
+    for (let i = 0; i < 1.2 / step; i++) stepDynamics(car, { ...neutral, brake: 1 }, env, step);
+    return car;
+  };
+  const even = run(false), split = run(true);
+  assert.ok(split.vx >= even.vx, 'less grip should not stop the car sooner');
+  assert.ok(Number.isFinite(split.yaw) && Math.abs(split.yaw) < 0.5, 'stability assist keeps a split-surface stop straight');
+});

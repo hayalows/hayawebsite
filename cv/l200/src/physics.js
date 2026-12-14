@@ -115,7 +115,22 @@ export function stepDynamics(s, input, env, dt) {
   // load transfer
   const Wf = clamp(s.m * g * s.b / (s.a + s.b) - s.m * s.ax * s.h / (s.a + s.b), s.m * g * 0.1, s.m * g * 0.9);
   const Wr = s.m * g - Wf;
-  const capacityFront = Math.max(1, muFront * Wf), capacityRear = Math.max(1, muRear * Wr);
+  // Lateral transfer onto the outside wheels, split between the axles by roll stiffness (the front
+  // anti-roll bar carries more, as on most road cars, which settles the limit into understeer).
+  const rollFront = S.rollStiffnessFront ?? 0.58;
+  const dLat = clamp(s.m * s.ay * s.h / S.track, -s.m * g * 0.45, s.m * g * 0.45); // + moves load to the right
+  const L = s.loads ??= { fl: 1, fr: 1, rl: 1, rr: 1 };
+  const nf = s.m * g * s.b / (s.a + s.b) / 2, nr = s.m * g * s.a / (s.a + s.b) / 2; // static wheel loads
+  const fzFl = clamp(Wf / 2 - dLat * rollFront, 0, Wf), fzFr = Wf - fzFl;
+  const fzRl = clamp(Wr / 2 - dLat * (1 - rollFront), 0, Wr), fzRr = Wr - fzRl;
+  L.fl = fzFl / nf; L.fr = fzFr / nf; L.rl = fzRl / nr; L.rr = fzRr / nr;
+  // Tyre load sensitivity: friction falls as a tyre is pressed harder, so the outside tyre gains less
+  // than the inside one loses and an axle's grip drops as load moves across it. Each tyre also
+  // reads its own surface, so a wheel on the verge has its own grip.
+  const k = S.loadSensitivity ?? 0.16;
+  const grip = (mu, fz, n) => mu * fz * Math.max(0.5, 1 - k * (fz / n - 1));
+  const capacityFront = Math.max(1, tyres ? grip(tyres.fl.mu, fzFl, nf) + grip(tyres.fr.mu, fzFr, nf) : grip(muFront, fzFl, nf) + grip(muFront, fzFr, nf));
+  const capacityRear = Math.max(1, tyres ? grip(tyres.rl.mu, fzRl, nr) + grip(tyres.rr.mu, fzRr, nr) : grip(muRear, fzRl, nr) + grip(muRear, fzRr, nr));
   const frontShare = brakeHold ? 0.62 : S.driveFront ?? 0.44;
   const demand = Flong;
   // ABS and brake-force distribution keep a share of each axle's grip for steering while braking.

@@ -712,11 +712,13 @@ export function createDriveBar(container, ctrl, { exitLabel, onExit, resetLabel 
 // A short fade through near-black hides scene swaps and long jumps.
 let veilEl;
 export function veil(run) {
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches) { run(); return Promise.resolve(); }
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return Promise.resolve().then(run).catch((error) => console.error(error));
   if (!veilEl) { veilEl = document.createElement('div'); veilEl.className = 'pkm-veil'; veilEl.setAttribute('aria-hidden', 'true'); document.body.appendChild(veilEl); }
   void veilEl.offsetWidth; veilEl.classList.add('on');
-  return new Promise((resolve) => setTimeout(() => {
-    try { run(); } finally { requestAnimationFrame(() => requestAnimationFrame(() => { veilEl.classList.remove('on'); resolve(); })); }
+  // `run` may return a promise (shaders compiling for the new scene); the veil lifts once it settles.
+  return new Promise((resolve) => setTimeout(async () => {
+    try { await run(); } catch (error) { console.error(error); }
+    finally { requestAnimationFrame(() => requestAnimationFrame(() => { veilEl.classList.remove('on'); resolve(); })); }
   }, 230));
 }
 

@@ -41,13 +41,14 @@ retry.href = location.href;
 try {
   await afterPaint();
   if (intro.dataset.scene === 'accra') {
-    const { startAccra } = await import('/accra3d/city.min.js?v=13');
+    const { startAccra } = await import('/accra3d/city.min.js?v=14');
     if (shell.running) await startAccra(shell);
   } else {
-    const { startStudio } = await import('/l200/studio.js?v=12');
+    const { startStudio } = await import('/l200/studio.js?v=13');
     if (shell.running) await startStudio(shell);
   }
 } catch (error) {
+  console.error(error);
   const graphics = /WebGL|graphics context/i.test(error.message);
   shell.fail(graphics ? '3D graphics are unavailable in this browser.' : 'The 3D view couldn’t load. You can try again.');
 }
