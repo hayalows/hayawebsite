@@ -4,7 +4,7 @@ import { buildShowroom, buildCourse } from './world.js';
 import { adaptLegacyThree } from './legacy.js';
 import { chooseEngine } from './engine-choice.js';
 
-import { buildVehicle, SPECS, VehicleAudio, DriveController, makeCollider, createHud, createTouch, createDriveBar, veil, paintNavMap, DRIVE_HINT, HUD_CSS } from '/l200/pkm-drive.js?v=13';
+import { buildVehicle, SPECS, VehicleAudio, DriveController, makeCollider, createHud, createTouch, createDriveBar, veil, paintNavMap, DRIVE_HINT, HUD_CSS } from '/l200/pkm-drive.js?v=14';
 
 export async function startStudio(shell) {
 const $ = (s, r = document) => r.querySelector(s);

@@ -72,6 +72,7 @@ Same camera, same machine. Baseline on the left.
 - Measured on one Windows laptop with integrated graphics, and on emulated phone viewports (390 × 844 at DPR 2) on the same GPU. These were not real phones. Mobile CPU time for the AO bake is an estimate (2–3× the laptop, so about 2–3 s of sliced background work).
 - The occlusion is per vertex. Large flat panels with few vertices get soft, low-frequency occlusion only. Contact shadow under the car still comes from the key light's shadow map.
 - Meshes render without occlusion until their slice lands: about the first second after the reveal on desktop.
+- Follow-up (same day): the voxel step now yields as well, and the vertex cache uses packed numeric keys instead of strings. On an idle page, the bake's longest slice fell from about 150 ms (one unsliced voxel step) to 7–15 ms. Its total CPU fell from about 1 s to 0.25–0.45 s (full and compact settings, three runs each, measured). Slices still stretch to 60–200 ms while the GPU process is compiling shaders on every core. That is CPU contention, not bake work.
 - Not done in this pass: contact-hardening floor reflections, a full four-corner suspension integration (the body still uses the modal pitch/roll/heave springs, whose wheel compression already reads per corner), and new vegetation or terrain geometry for the track.
 
 ## Rollback
