@@ -2949,7 +2949,7 @@ const detailReady = (async () => {
   applyTime(TIME.elevation, true);
   cityReady = true;
   // Warm the driving code while the visitor looks around, so Drive opens without a wait.
-  const warmDrive = () => { if (!navigator.connection?.saveData) import('./drive-mode.js?v=14').catch(() => {}); };
+  const warmDrive = () => { if (!navigator.connection?.saveData) import('./drive-mode.js?v=15').catch(() => {}); };
   for (const event of ['pointerenter', 'focus']) $('takeWheel').addEventListener(event, warmDrive, { once: true });
   sceneDirty = true;
 })();
@@ -2964,7 +2964,7 @@ async function openDrive(auto = false) {
   button.textContent = 'Opening…';
   loadingDrive = true;
   try {
-    const { mountDrive } = await import('./drive-mode.js?v=14');
+    const { mountDrive } = await import('./drive-mode.js?v=15');
     await detailReady;
     if (!shell.running) return;
     driveMode ??= mountDrive({

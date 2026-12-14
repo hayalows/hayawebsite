@@ -31,13 +31,15 @@ function collect(THREE, node, frameInverse, skip) {
   return items;
 }
 
-function voxelise(items, cell, pad) {
+// Generator too: a large mesh can take ~150 ms to voxelise, so it yields every few thousand samples.
+function* voxelise(items, cell, pad) {
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   const world = [];
   for (const it of items) {
     if (!it.occluder) continue;
     const g = it.mesh.geometry, p = g.attributes.position, e = it.matrix.elements, a = new Float32Array(p.count * 3);
     for (let i = 0; i < p.count; i++) {
+      if ((i & 4095) === 4095) yield;
       const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
       const wx = e[0] * x + e[4] * y + e[8] * z + e[12], wy = e[1] * x + e[5] * y + e[9] * z + e[13], wz = e[2] * x + e[6] * y + e[10] * z + e[14];
       a[i * 3] = wx; a[i * 3 + 1] = wy; a[i * 3 + 2] = wz;
@@ -54,14 +56,17 @@ function voxelise(items, cell, pad) {
     if (i >= 0 && j >= 0 && k >= 0 && i < nx && j < ny && k < nz) grid[(k * ny + j) * nx + i] = 1;
   };
   const step = cell * 0.7;
+  let work = 0;
   for (const { a, index, count } of world) {
     const tris = index ? index.length / 3 : count / 3;
     for (let t = 0; t < tris; t++) {
+      if (work > 6000) { work = 0; yield; }
       const i0 = (index ? index[t * 3] : t * 3) * 3, i1 = (index ? index[t * 3 + 1] : t * 3 + 1) * 3, i2 = (index ? index[t * 3 + 2] : t * 3 + 2) * 3;
       const ax = a[i0], ay = a[i0 + 1], az = a[i0 + 2], bx = a[i1] - ax, by = a[i1 + 1] - ay, bz = a[i1 + 2] - az, cx = a[i2] - ax, cy = a[i2 + 1] - ay, cz = a[i2 + 2] - az;
       const len = Math.max(Math.hypot(bx, by, bz), Math.hypot(cx, cy, cz), Math.hypot(cx - bx, cy - by, cz - bz));
       const n = Math.min(400, Math.ceil(len / step));
-      if (n <= 1) { mark(ax, ay, az); mark(ax + bx, ay + by, az + bz); mark(ax + cx, ay + cy, az + cz); continue; }
+      if (n <= 1) { mark(ax, ay, az); mark(ax + bx, ay + by, az + bz); mark(ax + cx, ay + cy, az + cz); work += 3; continue; }
+      work += (n + 1) * (n + 2) / 2;
       for (let u = 0; u <= n; u++) for (let v = 0; v <= n - u; v++) {
         const s = u / n, r = v / n;
         mark(ax + bx * s + cx * r, ay + by * s + cy * r, az + bz * s + cz * r);
@@ -91,7 +96,9 @@ function* bake(THREE, items, vox, { reach, ground, strength }, done, stats) {
       const ax = nrm.getX(i), ay = nrm.getY(i), az = nrm.getZ(i);
       let wx = q[0] * ax + q[3] * ay + q[6] * az, wy = q[1] * ax + q[4] * ay + q[7] * az, wz = q[2] * ax + q[5] * ay + q[8] * az;
       const l = Math.hypot(wx, wy, wz) || 1; wx /= l; wy /= l; wz /= l;
-      const key = Math.round(px * kq) + ',' + Math.round(py * kq) + ',' + Math.round(pz * kq) + ',' + Math.round(wx * 8) + ',' + Math.round(wy * 8) + ',' + Math.round(wz * 8);
+      // Packed numeric key (48 bits, exact in a double): no string garbage for ~50k vertices.
+      const key = (((((Math.round(px * kq) + 1024) * 2048 + Math.round(py * kq) + 1024) * 2048 + Math.round(pz * kq) + 1024) * 32
+        + Math.round(wx * 8) + 8) * 32 + Math.round(wy * 8) + 8) * 32 + Math.round(wz * 8) + 8;
       const hit = cache.get(key);
       if (hit !== undefined) { out[i] = hit; continue; }
       stats.rays++;
@@ -137,13 +144,15 @@ function* bakeSteps(THREE, vehicle, compact, stats) {
   for (const wheelItems of perWheel) {
     const items = wheelItems.filter((it) => !done.has(it.mesh.geometry));
     if (!items.length) continue;
-    const wv = voxelise(items, compact ? 0.02 : 0.014, 0.03);
-    yield;
+    stats.phase = 'wheel-vox';
+    const wv = yield* voxelise(items, compact ? 0.02 : 0.014, 0.03);
+    stats.phase = 'wheel-rays';
     yield* bake(THREE, items, wv, { reach: 0.22, ground: null, strength: 1.2 }, done, stats);
   }
   // Body, cabin and chassis, with the wheels standing in the grid as occluders at rest.
-  const vox = voxelise(all, compact ? 0.06 : 0.05, 0.05);
-  yield;
+  stats.phase = 'body-vox';
+  const vox = yield* voxelise(all, compact ? 0.06 : 0.05, 0.05);
+  stats.phase = 'body-rays';
   yield* bake(THREE, all.filter((it) => !inWheel(it.mesh)), vox, { reach: compact ? 0.7 : 0.8, ground: 0, strength: 1.35 }, done, stats);
 }
 
@@ -156,7 +165,7 @@ function* bakeSteps(THREE, vehicle, compact, stats) {
  * Without it the bake runs at once. Either way `vehicle.occlusionStats` gets the timings.
  */
 export function bakeVehicleOcclusion(THREE, vehicle, { compact = false, sliceMs = 0 } = {}) {
-  const stats = { rays: 0, cpuMs: 0, slices: 0, wallMs: 0 };
+  const stats = { rays: 0, cpuMs: 0, slices: 0, wallMs: 0, maxSliceMs: 0, maxStepMs: 0, maxStepAt: '', phase: 'capture' };
   vehicle.occlusionStats = stats;
   const t0 = performance.now();
   const steps = bakeSteps(THREE, vehicle, compact, stats);
@@ -171,8 +180,13 @@ export function bakeVehicleOcclusion(THREE, vehicle, { compact = false, sliceMs 
     const run = () => {
       const s = performance.now();
       let finished = false;
-      while (performance.now() - s < sliceMs) if (steps.next().done) { finished = true; break; }
-      stats.cpuMs += performance.now() - s; stats.slices++;
+      while (performance.now() - s < sliceMs) {
+        const a = performance.now(), r = steps.next(), d = performance.now() - a;
+        if (d > stats.maxStepMs) { stats.maxStepMs = d; stats.maxStepAt = stats.phase + '@' + stats.rays; }
+        if (r.done) { finished = true; break; }
+      }
+      const spent = performance.now() - s;
+      stats.cpuMs += spent; stats.slices++; stats.maxSliceMs = Math.max(stats.maxSliceMs, spent);
       if (finished) { stats.wallMs = performance.now() - t0; resolve(stats); }
       else setTimeout(run, 16);
     };
