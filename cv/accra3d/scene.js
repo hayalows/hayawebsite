@@ -2,6 +2,7 @@ import { pack, resolutionBudget } from '../assets/scene-core.js';
 import { installLook } from '../assets/lookdev.js';
 import { createRain } from '../assets/weather.js';
 import { createDepthPrepass } from '../assets/depth-prepass.js';
+import { createReflectionProbe } from '../assets/reflection-probe.js';
 import './engine.min.js?v=3';
 import { sampleArc } from './motion.js?v=2';
 
@@ -745,6 +746,9 @@ const TIME = { elevation: 9, night: 0 };
 // Weather: 'dry' (Harmattan), 'wet' (just after a downpour), 'rain'. Combined with the time of day in setSunElevation.
 const WEATHER = { mode: 'dry', rain: 0, wet: 0 };
 const RAIN = createRain(THREE, { count: IS_MOBILE ? 4500 : 9000 });
+// Wet ground mirrors the street on desktop GPUs; phones keep the sky light only.
+const PROBE = IS_MOBILE ? null : createReflectionProbe(THREE, renderer, { size: 192 });
+const probeEye = new THREE.Vector3();
 scene.add(RAIN.object);
 let envIntensity = 1;
 
@@ -2941,7 +2945,7 @@ updateLabels(); drawMini();
 shell.ready();
 window.__ready = true;
 // ?debug exposes the renderer for reproducible benchmarks (cv/docs/realism-frontier-v3/bench).
-if (new URLSearchParams(location.search).has('debug')) window.__accra = { THREE, renderer, scene, camera, controls, look: LOOK, prepass: PREPASS, weather: (m) => applyWeather(m) };
+if (new URLSearchParams(location.search).has('debug')) window.__accra = { THREE, renderer, scene, camera, controls, look: LOOK, prepass: PREPASS, probe: PROBE, weather: (m) => applyWeather(m) };
 
 let lastFrame, total = 0, tick = 0, lastShadow = -Infinity;
 const budget = resolutionBudget(renderer.getPixelRatio(), ratio => renderer.setPixelRatio(ratio));
@@ -2967,7 +2971,8 @@ function loop(now) {
   if (controls.autoRotate) controls.autoRotateSpeed = 0.45 * Math.min(0.1, raw) * 60;
   const animatedCamera = driving || tour || flight || controls.autoRotate;
   const raining = WEATHER.rain > 0 && !shell.reducedMotion.matches;
-  const animated = animatedCamera || (cityReady && TRAFFIC.enabled) || raining;
+  const capturing = PROBE && WEATHER.wet > 0 && !PROBE.ready; // six frames to fill the reflection probe
+  const animated = animatedCamera || (cityReady && TRAFFIC.enabled) || raining || capturing;
   controls.dampingFactor = 1 - Math.pow(0.925, Math.min(raw || 1 / 60, 0.1) * 60);
   if (!updateCameraRig(now)) controls.update();
   if (!animated && !sceneDirty) { budget(0); return; }
@@ -2985,6 +2990,14 @@ function loop(now) {
   // ones compile once, with the cube map, instead of again mid-drive.
   if (scene.children.length !== knownChildren || tick % 90 === 0) { knownChildren = scene.children.length; assignGlossyEnv(); }
   if (raining) { RAIN.update(camera, total); LOOK.setTime(total); }
+  if (PROBE && WEATHER.wet > 0) {
+    // One face per frame. The probe is unbound while it is drawn into: a material sampling the
+    // texture it renders to is a feedback loop, and the GPU drops those draws.
+    LOOK.setProbe(null);
+    probeEye.set(camera.position.x, -Math.max(camera.position.y, 1.2), camera.position.z); // mirrored in the road
+    PROBE.update(scene, probeEye, [RAIN.object]);
+    if (PROBE.ready) LOOK.setProbe(PROBE.texture, PROBE.eye);
+  } else if (LOOK.uniforms.pkmProbeOn.value) LOOK.setProbe(null);
   if (IS_MOBILE) renderer.render(scene, camera); else PREPASS.render(scene, camera, animated ? raw * 1000 : 0);
   tick++;
   if (!driving && (tick % 3 === 0 || sceneDirty)) updateLabels();

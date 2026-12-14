@@ -71,6 +71,11 @@ const SH_LIGHT = /* glsl */`
 const WEATHER_PARS = /* glsl */`
 uniform vec4 pkmWeather; // wetness, puddles, grime, rain
 uniform float pkmTime;
+uniform samplerCube pkmProbe; // street-level reflection probe (reflection-probe.js), tone-mapped sRGB
+uniform float pkmProbeOn;
+uniform vec3 pkmProbePos; // capture point: the camera mirrored in the ground plane (y = 0)
+vec3 pkmProbeRefl;
+float pkmProbeAmt;
 varying vec3 vPkmWorld;
 // Arithmetic hash (no sin(): a sine per lattice corner was the most expensive part of this block on Intel GPUs).
 float pkmHash( vec2 p ) { vec3 q = fract( p.xyx * 0.1031 ); q += dot( q, q.yzx + 33.33 ); return fract( ( q.x + q.y ) * q.z ); }
@@ -80,6 +85,7 @@ float pkmNoise( vec2 p ) {
 }
 `;
 const WEATHER = /* glsl */`
+pkmProbeAmt = 0.0; pkmProbeRefl = vec3( 0.0 ); // a global read later: never leave it undefined (NaN shading renders white)
 if ( pkmWeather.x + pkmWeather.z > 0.0 ) {
   vec3 pkmUpN = inverseTransformDirection( normal, viewMatrix );
   float pkmUp = smoothstep( 0.55, 0.92, pkmUpN.y );
@@ -111,6 +117,20 @@ if ( pkmWeather.x + pkmWeather.z > 0.0 ) {
       * step( abs( pkmDist - pkmPh * 0.4 ), 0.052 ) * step( 0.45, pkmHash( pkmCell + 11.0 ) );
     vec2 pkmSlope = pkmD / max( pkmDist, 1e-3 ) * pkmRing * pkmWeather.w * ( 0.06 + 0.94 * pkmPool );
     normal = normalize( normal + ( viewMatrix * vec4( pkmSlope.x, 0.0, pkmSlope.y, 0.0 ) ).xyz * 0.35 );
+  }
+  // Wet ground mirrors the street: sample the probe along the reflected view ray (after the
+  // ripples bent the normal), blurrier as the surface gets rougher. Render-target cubes are
+  // stored x-flipped, as three.js does for its own env maps.
+  if ( pkmProbeOn > 0.0 && pkmUp > 0.0 ) {
+    vec3 pkmV = normalize( vPkmWorld - cameraPosition );
+    vec3 pkmR = reflect( pkmV, inverseTransformDirection( normal, viewMatrix ) );
+    // Planar lookup from the mirrored eye, bent by whatever the ripples did to the normal; raised
+    // flat surfaces (roofs) fall back to the plain reflected direction.
+    vec3 pkmDir = normalize( vPkmWorld - pkmProbePos ) + ( pkmR - reflect( pkmV, vec3( 0.0, 1.0, 0.0 ) ) );
+    pkmDir = mix( pkmDir, pkmR, smoothstep( 0.4, 2.0, vPkmWorld.y ) );
+    vec3 pkmC = textureCube( pkmProbe, vec3( - pkmDir.x, pkmDir.y, pkmDir.z ), roughnessFactor * 6.0 ).rgb;
+    pkmProbeRefl = pow( pkmC, vec3( 2.2 ) ); // stored tone-mapped sRGB
+    pkmProbeAmt = pkmProbeOn * clamp( pkmWet * 0.85 + pkmPool, 0.0, 1.0 ) * pkmUp;
   }
 }
 `;
@@ -144,6 +164,9 @@ export function installLook(THREE) {
     pkmShOn: { value: 0 },
     pkmWeather: { value: new THREE.Vector4(0, 0, 0, 0) },
     pkmTime: { value: 0 },
+    pkmProbe: { value: null },
+    pkmProbeOn: { value: 0 },
+    pkmProbePos: { value: new THREE.Vector3() },
   };
   // Sky light and weather add code to every lit shader, and on Windows every line of shader costs
   // compile time. A page turns them on with enable() before anything compiles; pages that do not
@@ -164,7 +187,9 @@ export function installLook(THREE) {
       v = v.replace('#include <common>', '#include <common>\nvarying vec3 vPkmWorld;')
         .replace('#include <begin_vertex>', '#include <begin_vertex>\n{ vec4 pkmW = vec4( transformed, 1.0 );\n#ifdef USE_INSTANCING\npkmW = instanceMatrix * pkmW;\n#endif\nvPkmWorld = ( modelMatrix * pkmW ).xyz; }');
       f = f.replace('#include <common>', '#include <common>\n' + WEATHER_PARS)
-        .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n' + WEATHER);
+        .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n' + WEATHER)
+        // after the sky light (inserted next, so it lands first): the probe replaces the sky reflection where wet
+        .replace('#include <lights_fragment_maps>', '#include <lights_fragment_maps>\n#if defined( RE_IndirectSpecular )\nif ( pkmProbeAmt > 0.0 ) radiance = mix( radiance, pkmProbeRefl, pkmProbeAmt );\n#endif\n');
     }
     if (physical && features.sky) {
       f = f.replace('#include <common>', '#include <common>\n' + SH_PARS)
@@ -209,6 +234,11 @@ export function installLook(THREE) {
     /** wet 0..1 (water on every surface), puddles 0..1 (standing water on flat ground), grime 0..1 (street dust and tonal wear), rain 0..1 (falling drops ripple the water). */
     setWeather({ wet = 0, puddles = 0, grime = 0, rain = 0 } = {}) {
       uniforms.pkmWeather.value.set(wet, puddles, grime, rain);
+    },
+    /** Reflection probe for wet ground (a cube texture, or null to fall back to the sky light). */
+    setProbe(texture, position, strength = 1) {
+      uniforms.pkmProbe.value = texture; uniforms.pkmProbeOn.value = texture ? strength : 0;
+      if (position) uniforms.pkmProbePos.value.copy(position);
     },
     /** Seconds, for animated weather (rain ripples). */
     setTime(t) { uniforms.pkmTime.value = t; },
