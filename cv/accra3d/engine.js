@@ -17,7 +17,7 @@ import {
   TorusGeometry, TubeGeometry, Vector2, Vector3, WebGLRenderer, sRGBEncoding,
   DataTexture, CubeUVReflectionMapping, RGBEEncoding, NearestFilter, Matrix3, Vector4,
   WebGLRenderTarget, FloatType, HalfFloatType, RGBAFormat, LinearEncoding,
-  WebGLCubeRenderTarget, LinearMipmapLinearFilter, LinearFilter,
+  WebGLCubeRenderTarget, LinearMipmapLinearFilter, LinearFilter, OrthographicCamera,
 } from 'three128';
 window.THREE = { OrbitControls, Sky, BufferGeometryUtils,
   ACESFilmicToneMapping, AdditiveBlending, BackSide, BoxGeometry, BufferAttribute,
@@ -33,5 +33,5 @@ window.THREE = { OrbitControls, Sky, BufferGeometryUtils,
   TorusGeometry, TubeGeometry, Vector2, Vector3, WebGLRenderer, sRGBEncoding,
   DataTexture, CubeUVReflectionMapping, RGBEEncoding, NearestFilter, Matrix3, Vector4,
   WebGLRenderTarget, FloatType, HalfFloatType, RGBAFormat, LinearEncoding,
-  WebGLCubeRenderTarget, LinearMipmapLinearFilter, LinearFilter,
+  WebGLCubeRenderTarget, LinearMipmapLinearFilter, LinearFilter, OrthographicCamera,
 };

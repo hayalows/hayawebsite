@@ -44,6 +44,26 @@ const SH_PARS = /* glsl */`
 // on every material switch, which cost about a fifth of a CPU-bound phone frame.
 uniform vec3 pkmSH0, pkmSH1, pkmSH2, pkmSH3, pkmSH4, pkmSH5, pkmSH6, pkmSH7, pkmSH8;
 uniform float pkmShOn;
+// Sky-visibility volume (sky-visibility.js): an ambient cube of visible-sky fractions per probe.
+uniform sampler2D pkmVis;
+uniform vec4 pkmVisBox;   // minX, minZ, 1 / sizeX, 1 / sizeZ
+uniform vec4 pkmVisDims;  // columns X, columns Z, layers, layer spacing (m)
+uniform float pkmVisOn, pkmVisBase;
+varying vec3 vPkmSkyPos;
+// Fraction of the open sky's cosine-weighted light that reaches a surface facing n at point p.
+float pkmVisRatio( vec3 p, vec3 n ) {
+  vec2 uv = ( p.xz - pkmVisBox.xy ) * pkmVisBox.zw;
+  if ( uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0 ) return 1.0; // open sky outside the volume
+  float l = clamp( ( p.y - pkmVisBase ) / pkmVisDims.w, 0.0, pkmVisDims.z - 1.0 ), l0 = floor( l ), l1 = min( l0 + 1.0, pkmVisDims.z - 1.0 );
+  // keep filtering inside one layer and one half of the target (left: ±x ±z, right: +y)
+  float u = clamp( uv.x, 0.5 / pkmVisDims.x, 1.0 - 0.5 / pkmVisDims.x ) * 0.5;
+  float vz = clamp( uv.y, 0.5 / pkmVisDims.y, 1.0 - 0.5 / pkmVisDims.y );
+  vec2 r0 = vec2( 0.0, ( l0 + vz ) / pkmVisDims.z ), r1 = vec2( 0.0, ( l1 + vz ) / pkmVisDims.z );
+  vec4 side = mix( texture2D( pkmVis, r0 + vec2( u, 0.0 ) ), texture2D( pkmVis, r1 + vec2( u, 0.0 ) ), l - l0 );
+  float up = mix( texture2D( pkmVis, r0 + vec2( u + 0.5, 0.0 ) ).r, texture2D( pkmVis, r1 + vec2( u + 0.5, 0.0 ) ).r, l - l0 );
+  vec3 n2 = n * n;
+  return n2.x * ( n.x > 0.0 ? side.x : side.y ) + n2.z * ( n.z > 0.0 ? side.z : side.w ) + n2.y * ( n.y > 0.0 ? up : 1.0 );
+}
 vec3 pkmShEval( vec3 d, vec3 g ) {
   vec3 r = pkmSH0 * ( 0.282095 * g.x );
   r += ( pkmSH1 * d.y + pkmSH2 * d.z + pkmSH3 * d.x ) * ( 0.488603 * g.y );
@@ -57,13 +77,24 @@ const SH_LIGHT = /* glsl */`
   if ( pkmShOn > 0.0 ) {
     // \`normal\`, \`vViewPosition\` and \`roughnessFactor\` exist under these names in both engines.
     vec3 pkmWN = inverseTransformDirection( normal, viewMatrix );
-    vec3 pkmWR = inverseTransformDirection( reflect( normalize( vViewPosition ), normal ), viewMatrix );
-    iblIrradiance += pkmShEval( pkmWN, vec3( 3.141593, 2.094395, 0.785398 ) ) * pkmShOn;
+    // three.js: vViewPosition = -mvPosition, i.e. surface to camera. reflect() wants the incoming
+    // ray (camera to surface), as in three's own env-map code: reflect( -viewDir, normal ).
+    vec3 pkmWR = inverseTransformDirection( reflect( - normalize( vViewPosition ), normal ), viewMatrix );
+    // Occlusion from the sky-visibility volume, sampled a probe's half-width out from the surface.
+    float pkmO = 1.0, pkmOR = 1.0;
+    if ( pkmVisOn > 0.0 ) {
+      vec3 pkmVP = vPkmSkyPos + pkmWN * 0.5 * pkmVisDims.w;
+      pkmO = mix( 1.0, pkmVisRatio( pkmVP, pkmWN ), pkmVisOn );
+      pkmOR = mix( 1.0, pkmVisRatio( pkmVP, pkmWR ), pkmVisOn );
+      irradiance *= mix( 1.0, pkmO, 0.85 ); // the hemisphere light is sky too
+    }
+    vec3 pkmE = pkmShEval( pkmWN, vec3( 3.141593, 2.094395, 0.785398 ) );
+    // Hidden sky is replaced by light bounced off the surroundings (one bounce, albedo about 0.3).
+    iblIrradiance += pkmE * pkmShOn * ( pkmO + ( 1.0 - pkmO ) * 0.3 );
     float pkmR = clamp( roughnessFactor, 0.04, 1.0 ), pkmA = 0.25 * pkmR * pkmR;
-    // Horizon occlusion: from street level, buildings and trees hide the lowest part of the sky, so
-    // reflections that graze the horizon see the dim city instead (otherwise wet ground mirrors a
-    // bright, empty horizon and turns uniformly grey).
-    float pkmSkyVis = mix( 0.3, 1.0, smoothstep( -0.02, 0.32, pkmWR.y ) );
+    // Without the volume, a horizon term stands in: from street level, buildings and trees hide
+    // the lowest part of the sky, so reflections grazing the horizon see the dimmer city.
+    float pkmSkyVis = pkmVisOn > 0.0 ? pkmOR : mix( 0.3, 1.0, smoothstep( -0.02, 0.32, pkmWR.y ) );
     radiance += pkmShEval( pkmWR, vec3( 1.0, exp( -2.0 * pkmA ), exp( -6.0 * pkmA ) ) ) * pkmShOn * pkmSkyVis;
   }
 #endif
@@ -128,9 +159,23 @@ if ( pkmWeather.x + pkmWeather.z > 0.0 ) {
     // flat surfaces (roofs) fall back to the plain reflected direction.
     vec3 pkmDir = normalize( vPkmWorld - pkmProbePos ) + ( pkmR - reflect( pkmV, vec3( 0.0, 1.0, 0.0 ) ) );
     pkmDir = mix( pkmDir, pkmR, smoothstep( 0.4, 2.0, vPkmWorld.y ) );
-    vec3 pkmC = textureCube( pkmProbe, vec3( - pkmDir.x, pkmDir.y, pkmDir.z ), roughnessFactor * 6.0 ).rgb;
-    pkmProbeRefl = pow( pkmC, vec3( 2.2 ) ); // stored tone-mapped sRGB
-    pkmProbeAmt = pkmProbeOn * clamp( pkmWet * 0.85 + pkmPool, 0.0, 1.0 ) * pkmUp;
+    // Rough wet asphalt smears reflections vertically (the microfacets tilt toward and away from
+    // the viewer). Four light taps spread along the vertical give that streak; one heavily biased
+    // tap instead magnified a coarse box-filtered mip into visible blocks. Puddles stay sharp.
+    float pkmLod = 0.5 + roughnessFactor * 3.0, pkmSpread = roughnessFactor * 0.3;
+    vec3 pkmC = vec3( 0.0 );
+    // Interleaved gradient noise (Jimenez 2014) jitters the taps per pixel: banding becomes fine grain.
+    float pkmJ = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) ) - 0.5;
+    for ( int pkmI = 0; pkmI < 4; pkmI ++ ) {
+      vec3 pkmD = pkmDir + vec3( 0.0, ( float( pkmI ) - 1.5 + pkmJ ) * pkmSpread, 0.0 );
+      pkmD.y = max( pkmD.y, 0.02 ); pkmD = normalize( pkmD ); // the downward face is not captured
+      vec3 pkmS = textureCube( pkmProbe, vec3( - pkmD.x, pkmD.y, pkmD.z ), pkmLod ).rgb;
+      pkmC += pkmS * pkmS; // approximately sRGB to linear per tap, so bright streaks average correctly
+    }
+    pkmProbeRefl = pkmC * 0.25 * 0.95;
+    // The probe sees the real horizon (buildings, trees, traffic), so on wet ground it supplies the
+    // whole reflection; blending in the open-sky SH term turned the road milky.
+    pkmProbeAmt = pkmProbeOn * clamp( pkmWet + pkmPool, 0.0, 1.0 ) * pkmUp;
   }
 }
 `;
@@ -162,6 +207,8 @@ export function installLook(THREE) {
     pkmSunColor: { value: new THREE.Color(1, 0.85, 0.6) },
     ...Object.fromEntries(Array.from({ length: 9 }, (_, i) => ['pkmSH' + i, { value: new THREE.Vector3() }])),
     pkmShOn: { value: 0 },
+    pkmVis: { value: null }, pkmVisOn: { value: 0 }, pkmVisBase: { value: 0 },
+    pkmVisBox: { value: new THREE.Vector4(0, 0, 1, 1) }, pkmVisDims: { value: new THREE.Vector4(1, 1, 1, 1) },
     pkmWeather: { value: new THREE.Vector4(0, 0, 0, 0) },
     pkmTime: { value: 0 },
     pkmProbe: { value: null },
@@ -192,13 +239,15 @@ export function installLook(THREE) {
         .replace('#include <lights_fragment_maps>', '#include <lights_fragment_maps>\n#if defined( RE_IndirectSpecular )\nif ( pkmProbeAmt > 0.0 ) radiance = mix( radiance, pkmProbeRefl, pkmProbeAmt );\n#endif\n');
     }
     if (physical && features.sky) {
+      v = v.replace('#include <common>', '#include <common>\nvarying vec3 vPkmSkyPos;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\n{ vec4 pkmP = vec4( transformed, 1.0 );\n#ifdef USE_INSTANCING\npkmP = instanceMatrix * pkmP;\n#endif\nvPkmSkyPos = ( modelMatrix * pkmP ).xyz; }');
       f = f.replace('#include <common>', '#include <common>\n' + SH_PARS)
         .replace('#include <lights_fragment_maps>', '#include <lights_fragment_maps>\n' + SH_LIGHT);
     }
     if (this?.userData?.pkmGlass) {
       // Glass transmits head-on and reflects at grazing angles (Schlick). Raising alpha with the
       // Fresnel term keeps the reflection at full strength instead of fading it with the tint.
-      const glass = '{ float pkmNV = clamp( dot( normal, normalize( - vViewPosition ) ), 0.0, 1.0 ); float pkmFr = pow( 1.0 - pkmNV, 5.0 );\n'
+      const glass = '{ float pkmNV = clamp( dot( normal, normalize( vViewPosition ) ), 0.0, 1.0 ); float pkmFr = pow( 1.0 - pkmNV, 5.0 );\n'
         + 'diffuseColor.a = mix( diffuseColor.a, 1.0, pkmFr * 0.78 ); }\n';
       const out = f.includes('#include <opaque_fragment>') ? '#include <opaque_fragment>' : '#include <output_fragment>';
       f = f.replace(out, glass + out);
@@ -234,6 +283,14 @@ export function installLook(THREE) {
     /** wet 0..1 (water on every surface), puddles 0..1 (standing water on flat ground), grime 0..1 (street dust and tonal wear), rain 0..1 (falling drops ripple the water). */
     setWeather({ wet = 0, puddles = 0, grime = 0, rain = 0 } = {}) {
       uniforms.pkmWeather.value.set(wet, puddles, grime, rain);
+    },
+    /** Sky-visibility volume from bakeSkyVisibility (or null). `strength` fades it in. */
+    setSkyVisibility(vol, strength = 1) {
+      if (!vol) { uniforms.pkmVisOn.value = 0; return; }
+      uniforms.pkmVis.value = vol.texture; uniforms.pkmVisBase.value = vol.base;
+      uniforms.pkmVisBox.value.set(vol.box[0], vol.box[1], 1 / vol.box[2], 1 / vol.box[3]);
+      uniforms.pkmVisDims.value.set(...vol.dims);
+      uniforms.pkmVisOn.value = strength;
     },
     /** Reflection probe for wet ground (a cube texture, or null to fall back to the sky light). */
     setProbe(texture, position, strength = 1) {

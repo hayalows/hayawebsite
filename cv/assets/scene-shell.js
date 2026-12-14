@@ -41,10 +41,10 @@ retry.href = location.href;
 try {
   await afterPaint();
   if (intro.dataset.scene === 'accra') {
-    const { startAccra } = await import('/accra3d/city.min.js?v=16');
+    const { startAccra } = await import('/accra3d/city.min.js?v=17');
     if (shell.running) await startAccra(shell);
   } else {
-    const { startStudio } = await import('/l200/studio.js?v=15');
+    const { startStudio } = await import('/l200/studio.js?v=16');
     if (shell.running) await startStudio(shell);
   }
 } catch (error) {

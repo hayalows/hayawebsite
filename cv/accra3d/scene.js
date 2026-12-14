@@ -3,7 +3,8 @@ import { installLook } from '../assets/lookdev.js';
 import { createRain } from '../assets/weather.js';
 import { createDepthPrepass } from '../assets/depth-prepass.js';
 import { createReflectionProbe } from '../assets/reflection-probe.js';
-import './engine.min.js?v=3';
+import { bakeSkyVisibility } from '../assets/sky-visibility.js';
+import './engine.min.js?v=4';
 import { sampleArc } from './motion.js?v=2';
 
 export async function startAccra(shell) {
@@ -716,6 +717,44 @@ function setEnvIntensity(v) {
   LOOK.setSkyLight(null, skySH ? v : 0);
 }
 
+/* Sky visibility (cv/docs/realism-frontier-v4.md): once the city is built, a top-down height map
+   and a horizon sweep give every point's view of the sky (an ambient cube of 5 fractions), baked
+   on the GPU one layer per frame. The live SH sky multiplies it every frame, so streets, courtyards and the
+   ground under trees darken in proportion to the sky they cannot see, at any time of day and in
+   any weather, with nothing baked offline. */
+let skyVisibility = null, skyVisStatus = 'waiting';
+const DEBUG = new URLSearchParams(location.search).has('debug');
+async function bakeCityVisibility() {
+  skyVisStatus = 'bounds';
+  const lo = new THREE.Vector3(Infinity, 0, Infinity), hi = new THREE.Vector3(-Infinity, 0, -Infinity), c = new THREE.Vector3(), m = new THREE.Matrix4();
+  const hide = [RAIN.object, ...(TRAFFIC.meshes || []), ...(TRAFFIC.lights || [])];
+  scene.updateMatrixWorld(true);
+  scene.traverse((o) => {
+    if (o.isPoints || o.isLine || o.isSprite) { hide.push(o); return; }
+    if (!o.isMesh || !o.geometry) return;
+    if (!o.geometry.boundingSphere) o.geometry.computeBoundingSphere();
+    const bs = o.geometry.boundingSphere;
+    const grow = (mat) => {
+      c.copy(bs.center).applyMatrix4(mat); const r = bs.radius * mat.getMaxScaleOnAxis();
+      if (!(r >= 0 && r < 1500) || !Number.isFinite(c.x + c.z)) return; // empty geometry, or the ground and sky domes
+      lo.min(c.clone().subScalar(r)); hi.max(c.clone().addScalar(r));
+    };
+    if (o.isInstancedMesh) for (let i = 0; i < o.count; i++) { o.getMatrixAt(i, m); grow(m.premultiply(o.matrixWorld)); }
+    else grow(o.matrixWorld);
+  });
+  const bounds = { minX: Math.max(lo.x - 20, -1500), maxX: Math.min(hi.x + 20, 1500), minZ: Math.max(lo.z - 20, -1500), maxZ: Math.min(hi.z + 20, 1500) };
+  if (!(bounds.maxX > bounds.minX && bounds.maxZ > bounds.minZ)) { skyVisStatus = 'no bounds ' + JSON.stringify(bounds); return; }
+  skyVisStatus = 'baking';
+  try {
+    // 10 m probes (14 m on phones), 7 layers 6 m apart: about 3.7 MB of GPU memory over 2.8 × 2.3 km.
+    skyVisibility = await bakeSkyVisibility(THREE, renderer, scene, { bounds, cell: IS_MOBILE ? 14 : 10, layers: 7, spacing: 6, base: 1, res: 1024, reach: 140, hide, timing: DEBUG });
+  } catch (error) { skyVisStatus = 'failed'; console.error(error); return; }
+  skyVisStatus = 'ready';
+  const t0 = performance.now(); // fade in over a second instead of popping
+  const fade = () => { const k = Math.min(1, (performance.now() - t0) / 1000); LOOK.setSkyVisibility(skyVisibility, k); sceneDirty = true; if (k < 1) requestAnimationFrame(fade); };
+  fade();
+}
+
 /* Sky light as 9 spherical-harmonic coefficients (cv/docs/realism-frontier-v3.md).
    Rough surfaces are most of the city. Their ambient and reflected light comes from the SH
    projection of the sky, a few multiply-adds per pixel. Only glossy surfaces (glass, water,
@@ -747,8 +786,9 @@ const TIME = { elevation: 9, night: 0 };
 const WEATHER = { mode: 'dry', rain: 0, wet: 0 };
 const RAIN = createRain(THREE, { count: IS_MOBILE ? 4500 : 9000 });
 // Wet ground mirrors the street on desktop GPUs; phones keep the sky light only.
-const PROBE = IS_MOBILE ? null : createReflectionProbe(THREE, renderer, { size: 192 });
+const PROBE = IS_MOBILE ? null : createReflectionProbe(THREE, renderer, { size: 256, far: 400, skipFaces: [3] }); // −Y: ground reflections never look down
 const probeEye = new THREE.Vector3();
+let probeStamp = 0;
 scene.add(RAIN.object);
 let envIntensity = 1;
 
@@ -2945,7 +2985,7 @@ updateLabels(); drawMini();
 shell.ready();
 window.__ready = true;
 // ?debug exposes the renderer for reproducible benchmarks (cv/docs/realism-frontier-v3/bench).
-if (new URLSearchParams(location.search).has('debug')) window.__accra = { THREE, renderer, scene, camera, controls, look: LOOK, prepass: PREPASS, probe: PROBE, weather: (m) => applyWeather(m) };
+if (new URLSearchParams(location.search).has('debug')) window.__accra = { THREE, renderer, scene, camera, controls, look: LOOK, prepass: PREPASS, probe: PROBE, weather: (m) => applyWeather(m), get skyVisibility() { return skyVisibility; }, get skyVisStatus() { return skyVisStatus; } };
 
 let lastFrame, total = 0, tick = 0, lastShadow = -Infinity;
 const budget = resolutionBudget(renderer.getPixelRatio(), ratio => renderer.setPixelRatio(ratio));
@@ -2993,9 +3033,16 @@ function loop(now) {
   if (PROBE && WEATHER.wet > 0) {
     // One face per frame. The probe is unbound while it is drawn into: a material sampling the
     // texture it renders to is a feedback loop, and the GPU drops those draws.
-    LOOK.setProbe(null);
+    // Each face renders the city again (about 6 ms on an integrated GPU), so capture only when it
+    // matters: while the camera moves, every 2 s for passing traffic, and to finish a started
+    // cycle; one face every other frame. A still view costs only the sampling (about 1 ms).
     probeEye.set(camera.position.x, -Math.max(camera.position.y, 1.2), camera.position.z); // mirrored in the road
-    PROBE.update(scene, probeEye, [RAIN.object]);
+    const due = !PROBE.ready || PROBE.busy || probeEye.distanceToSquared(PROBE.eye) > 0.09 || now - probeStamp > 2000;
+    if (due && tick % 2 === 0) {
+      LOOK.setProbe(null);
+      PROBE.update(scene, probeEye, [RAIN.object]);
+      if (!PROBE.busy) probeStamp = now;
+    }
     if (PROBE.ready) LOOK.setProbe(PROBE.texture, PROBE.eye);
   } else if (LOOK.uniforms.pkmProbeOn.value) LOOK.setProbe(null);
   if (IS_MOBILE) renderer.render(scene, camera); else PREPASS.render(scene, camera, animated ? raw * 1000 : 0);
@@ -3037,8 +3084,9 @@ const detailReady = (async () => {
   const askedWeather = new URLSearchParams(location.search).get('weather');
   if (askedWeather) applyWeather(askedWeather);
   cityReady = true;
+  void bakeCityVisibility();
   // Warm the driving code while the visitor looks around, so Drive opens without a wait.
-  const warmDrive = () => { if (!navigator.connection?.saveData) import('./drive-mode.js?v=16').catch(() => {}); };
+  const warmDrive = () => { if (!navigator.connection?.saveData) import('./drive-mode.js?v=17').catch(() => {}); };
   for (const event of ['pointerenter', 'focus']) $('takeWheel').addEventListener(event, warmDrive, { once: true });
   sceneDirty = true;
 })();
@@ -3053,7 +3101,7 @@ async function openDrive(auto = false) {
   button.textContent = 'Opening…';
   loadingDrive = true;
   try {
-    const { mountDrive } = await import('./drive-mode.js?v=16');
+    const { mountDrive } = await import('./drive-mode.js?v=17');
     await detailReady;
     if (!shell.running) return;
     driveMode ??= mountDrive({

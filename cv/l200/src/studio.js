@@ -4,7 +4,7 @@ import { buildShowroom, buildCourse } from './world.js';
 import { adaptLegacyThree } from './legacy.js';
 import { chooseEngine } from './engine-choice.js';
 
-import { buildVehicle, holdOcclusion, SPECS, VehicleAudio, DriveController, makeCollider, createHud, createTouch, createDriveBar, veil, paintNavMap, DRIVE_HINT, HUD_CSS } from '/l200/pkm-drive.js?v=15';
+import { buildVehicle, holdOcclusion, SPECS, VehicleAudio, DriveController, makeCollider, createHud, createTouch, createDriveBar, veil, paintNavMap, DRIVE_HINT, HUD_CSS } from '/l200/pkm-drive.js?v=16';
 
 export async function startStudio(shell) {
 const $ = (s, r = document) => r.querySelector(s);
@@ -24,7 +24,7 @@ const engine = window.__pkmEngine || chooseEngine(quality);
 const high = engine === 'modern';
 async function loadGraphics() {
   if (high) return (await import('/l200/studio-high.js?v=3')).graphics;
-  await import('/accra3d/engine.min.js?v=3');
+  await import('/accra3d/engine.min.js?v=4');
   return adaptLegacyThree(window.THREE);
 }
 const THREE = await loadGraphics();
