@@ -1,4 +1,4 @@
-import * as drive from '/l200/pkm-drive.js?v=11';
+import * as drive from '/l200/pkm-drive.js?v=12';
 import { createRoadSurface, trafficContact } from './motion.js?v=2';
 
 export function mountDrive({ THREE, scene, camera, renderer, controls, ROAD, roadXAt, JUB, TMP, jw, colliders, gates, traffic, params, stopTour }) {
@@ -129,7 +129,7 @@ export function mountDrive({ THREE, scene, camera, renderer, controls, ROAD, roa
     if (text) statusTimer = setTimeout(() => { target.textContent = ''; }, 5000);
   }
   function getVehicle(id) {
-    const vehicle = vehicles[id] ??= drive.buildVehicle(THREE, id);
+    const vehicle = vehicles[id] ??= drive.buildVehicle(THREE, id, { compact: matchMedia('(any-pointer: coarse)').matches || innerWidth < 650 });
     const paint = vehicle.spec.paints[paintOf(id)];
     vehicle.setPaint(paint.hex, paint.metal);
     return vehicle;

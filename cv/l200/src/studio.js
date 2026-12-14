@@ -1,8 +1,10 @@
+import { loadProbe } from './probe.js';
+import { resolutionBudget } from '../../assets/scene-core.js';
 import { buildShowroom, buildCourse } from './world.js';
 import { adaptLegacyThree } from './legacy.js';
 import { chooseEngine } from './engine-choice.js';
 
-import { buildVehicle, SPECS, VehicleAudio, DriveController, makeCollider, createHud, createTouch, createDriveBar, veil, paintNavMap, DRIVE_HINT, HUD_CSS } from '/l200/pkm-drive.js?v=11';
+import { buildVehicle, SPECS, VehicleAudio, DriveController, makeCollider, createHud, createTouch, createDriveBar, veil, paintNavMap, DRIVE_HINT, HUD_CSS } from '/l200/pkm-drive.js?v=12';
 
 export async function startStudio(shell) {
 const $ = (s, r = document) => r.querySelector(s);
@@ -22,7 +24,7 @@ const engine = window.__pkmEngine || chooseEngine(quality);
 const high = engine === 'modern';
 async function loadGraphics() {
   if (high) return (await import('/l200/studio-high.js?v=2')).graphics;
-  await import('/accra3d/three-r128.min.js');
+  await import('/accra3d/engine.min.js');
   return adaptLegacyThree(window.THREE);
 }
 const THREE = await loadGraphics();
@@ -41,10 +43,12 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(36, 1, 0.1, 6000);
 const controls = new THREE.OrbitControls(camera, canvas);
 Object.assign(controls, { enableDamping: true, dampingFactor: 0.07, minDistance: 4, maxDistance: 18, maxPolarAngle: Math.PI * 0.495, autoRotateSpeed: 0.6, enablePan: false });
-const pmrem = new THREE.PMREMGenerator(renderer);
+let pmrem;
+const probe = !high && (params.get('mood') || 'studio') === 'studio' ? loadProbe(THREE) : null;
 
 let composer, bloom;
-if (high) {
+function prepareNight() {
+  if (!high || composer) return;
   composer = new THREE.EffectComposer(renderer);
   composer.addPass(new THREE.RenderPass(scene, camera));
   // A high threshold keeps the glow on true light sources (lamps, LEDs, the sign), not on paint highlights.
@@ -60,7 +64,7 @@ const audio = new VehicleAudio(); audio.setMuted(store.get('pkm.drive.muted', fa
 const cars = {};
 function getVehicle(id) {
   if (cars[id]) return cars[id];
-  const v = buildVehicle(THREE, id, { physicalLights: true });
+  const v = buildVehicle(THREE, id, { physicalLights: true, compact: !high });
   const saved = store.get('pkm.drive.paint.' + id, 0);
   v.paintIndex = Number.isInteger(saved) && v.spec.paints[saved] ? saved : 0;
   const p = v.spec.paints[v.paintIndex]; v.setPaint(p.hex, p.metal);
@@ -74,6 +78,7 @@ const car = () => getVehicle(carId);
 
 const otherId = () => (carId === 'volta' ? 'regent' : 'volta');
 function parkShowroom() {
+  renderer.shadowMap.needsUpdate = true;
   for (const v of Object.values(cars)) v.root.parent?.remove(v.root);
   const v = car();
   showroom.table.add(v.root); v.root.position.set(0, 0.1, 0); v.root.rotation.set(0, 0, 0);
@@ -139,6 +144,7 @@ function applyEnv() {
   const key = mode + ':' + mood;
   if (!envCache[key]) {
     const lighting = mode === 'drive' ? course.envScene(mood) : showroom.envScene(mood);
+    pmrem ??= new THREE.PMREMGenerator(renderer);
     envCache[key] = pmrem.fromScene(lighting, 0.03, 0.1, mode === 'drive' ? 2500 : 100, { size: 128 }).texture;
     lighting.traverse((node) => { node.geometry?.dispose(); node.material?.dispose(); });
   }
@@ -149,6 +155,7 @@ function applyEnv() {
     renderer.toneMappingExposure = mood === 'night' ? 0.9 : mood === 'sunset' ? 0.7 : 0.55;
   } else { scene.background = new THREE.Color(mood === 'night' ? '#050505' : '#0a0a0a'); scene.fog = null; renderer.toneMappingExposure = 1; }
   syncEnvIntensity();
+  if (mood === 'night') prepareNight();
   if (bloom) {
     bloom.strength = mood === 'night' ? 0.55 : 0.3;
     bloom.enabled = mood === 'night'; // by day it only smeared paint highlights; at night it gives lamps and the sign their glow
@@ -345,6 +352,8 @@ function resetCones() { knocked = 0; course.resetCones(); }
 function setMode(m, focus = true) {
   if (m === mode) return;
   if (m === 'drive') loadCourse();
+  renderer.shadowMap.autoUpdate = m === 'drive';
+  renderer.shadowMap.needsUpdate = true;
   mode = m; document.body.dataset.mode = m;
   if (m === 'drive') {
     stopInterior(false); flight = null; setPanel(false); setSecrets(false);
@@ -459,7 +468,7 @@ function pick(e) {
 
 // ---------------------------------------------------------------- loop
 let dirtyUntil = 0, needsFrame = true, lastWidth = 0, lastHeight = 0, lastRatio = 0;
-function invalidate() { needsFrame = true; dirtyUntil = performance.now() + 1600; }
+function invalidate() { needsFrame = true; dirtyUntil = performance.now() + 120; }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) invalidate(); });
 window.addEventListener('pageshow', invalidate);
 function resize() {
@@ -468,7 +477,7 @@ function resize() {
   if (!w || !h || (w === lastWidth && h === lastHeight && ratio === lastRatio)) return;
   lastWidth = w; lastHeight = h; lastRatio = ratio;
   renderer.setSize(w, h, false);
-  composer?.setSize(w, h);
+  if (composer) { composer.setPixelRatio(ratio); composer.setSize(w, h); }
   camera.aspect = w / h; camera.updateProjectionMatrix();
   invalidate();
 }
@@ -477,7 +486,15 @@ controls.addEventListener('change', invalidate);
 document.querySelector('[data-scene-controls]').addEventListener('click', invalidate);
 canvas.addEventListener('pointerup', invalidate);
 
-let lastFrame, activeMs = 0, frames = 0, slow = 0;
+// The key light and turntable are fixed during an orbit. Reuse depth
+// until a caster moves, including the final frame of a door closing.
+renderer.shadowMap.autoUpdate = false;
+let lastFrame, wasMoving = false;
+const budget = resolutionBudget(renderer.getPixelRatio(), ratio => {
+  economy = ratio < 1;
+  renderer.setPixelRatio(ratio);
+  resize();
+});
 function render(dt) {
   if (composer && bloom.enabled) composer.render(dt);
   else renderer.render(scene, camera);
@@ -490,7 +507,7 @@ function loop(now) {
   requestAnimationFrame(loop);
   const raw = lastFrame === undefined ? 0 : (now - lastFrame) / 1000;
   lastFrame = now;
-  if (document.hidden) return;
+  if (document.hidden) { lastFrame = undefined; budget(0); return; }
   const dt = Math.min(raw, 0.1);
   if (mode === 'showroom') {
     const v = car();
@@ -507,13 +524,19 @@ function loop(now) {
       }
       if (flight.fov0 !== flight.fov1) { camera.fov = flight.fov0 + (flight.fov1 - flight.fov0) * k; camera.updateProjectionMatrix(); }
       if (flight.interior && t > 0.62 && camera.near !== 0.02) setInteriorRange();
-      if (t >= 1) flight = null;
+      if (t >= 1) { flight = null; needsFrame = true; }
     }
+    controls.dampingFactor = 1 - Math.pow(0.93, (dt || 1 / 60) * 60);
     controls.update();
     const animating = showroom.animate(now);
     const moving = Object.values(v.panels).some((panel) => Math.abs(panel.userData.open - panel.userData.target) > 0.002);
+    if (moving || wasMoving || turning) renderer.shadowMap.needsUpdate = true;
+    wasMoving = moving;
     const lights = v.state;
-    if (!needsFrame && !animating && now > dirtyUntil && !turning && !flight && !moving && !drive.dyn.engine && !lights.left && !lights.right && !lights.hazard && disco <= 0) return;
+    if (!needsFrame && !animating && !renderer.shadowMap.needsUpdate && now > dirtyUntil && !turning && !flight && !moving && !drive.dyn.engine && !lights.left && !lights.right && !lights.hazard && disco <= 0) {
+      budget(0);
+      return;
+    }
     v.update(dt, { engine: drive.dyn.engine, night: mood === 'night' });
     if (drive.dyn.engine) {
       const d = drive.dyn; d.rpm += (v.spec.idle - d.rpm) * Math.min(1, dt * 3); d.throttle *= 0.9;
@@ -534,21 +557,13 @@ function loop(now) {
     const z = course.pkmZone; if (Math.abs(d.x - z.x) < z.hw && Math.abs(d.z - z.z) < z.hh) secret('pkm', 'Field work', 'You found the PKM in the grass. Try the drone camera.');
   }
   render(dt); needsFrame = false;
-  frames++; activeMs += raw * 1000;
-  if (activeMs < 1400) return;
-  const isSlow = frames / activeMs * 1000 < 30;
-  slow = isSlow ? slow + 1 : 0;
-  frames = 0; activeMs = 0;
-  if (quality === 'auto' && !economy && slow >= 2) {
-    economy = true;
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 0.9));
-    resize();
-  }
+  if (quality === 'auto') budget(raw);
 }
 
 shell.progress('Setting up the showroom…');
 parkShowroom(); renderVehicleInfo();
 const initialMood = params.get('mood');
+if (probe) envCache['showroom:studio'] = await Promise.race([probe, new Promise(resolve => setTimeout(resolve, 600))]);
 setMood(['studio', 'sunset', 'night'].includes(initialMood) ? initialMood : 'studio');
 resize();
 const [position, target] = presets.hero;
@@ -568,7 +583,7 @@ shell.ready();
 showroom.firstSweep(performance.now() + 1200); // the room opens fully lit, then light passes over your name
 // Build the other car and the course when the visitor chooses them.
 
-if (!store.get('pkm.drive.tip', false)) {
+if (!compact.matches && !store.get('pkm.drive.tip', false)) {
   setTimeout(() => toast('Tip', 'Click a door, the bonnet or the PKM sign.'), 1200);
   store.set('pkm.drive.tip', true);
 }

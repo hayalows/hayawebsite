@@ -1,3 +1,4 @@
+import { pack } from '../../assets/scene-core.js';
 // PKM Motors vehicle builder.
 // Original designs: the PKM Volta (double-cab diesel pickup) and the
 // PKM Regent (full-size luxury V8 SUV). Units are metres.
@@ -51,6 +52,7 @@ export const SPECS = {
 const sstep = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
 export function buildVehicle(THREE, id, opts = {}) {
+  const compact = !!opts.compact;
   const S = SPECS[id];
   const modern = !!THREE.ColorManagement;
   const LS = modern || opts.physicalLights ? 1 : 0.06; // legacy (r128) light units
@@ -164,7 +166,7 @@ export function buildVehicle(THREE, id, opts = {}) {
     s.moveTo(x + r, y); s.lineTo(x + w - r, y); s.quadraticCurveTo(x + w, y, x + w, y + r); s.lineTo(x + w, y + h - r); s.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
     s.lineTo(x + r, y + h); s.quadraticCurveTo(x, y + h, x, y + h - r); s.lineTo(x, y + r); s.quadraticCurveTo(x, y, x + r, y);
     const b = Math.min(r, d / 2 - 1e-3) * 0.9;
-    const g = new THREE.ExtrudeGeometry(s, { depth: Math.max(1e-3, d - 2 * b), bevelEnabled: true, bevelThickness: b, bevelSize: b, bevelOffset: -b, bevelSegments: 2, curveSegments: 5 });
+    const g = new THREE.ExtrudeGeometry(s, { depth: Math.max(1e-3, d - 2 * b), bevelEnabled: true, bevelThickness: b, bevelSize: b, bevelOffset: -b, bevelSegments: compact ? 1 : 2, curveSegments: compact ? 3 : 5 });
     g.translate(0, 0, -(d - 2 * b) / 2);
     return add(g, mat, parent);
   };
@@ -194,22 +196,6 @@ export function buildVehicle(THREE, id, opts = {}) {
     g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
     return g;
   }
-  function weldOld(g) {
-    const pos = g.attributes.position, map = new Map(), idx = [], verts = [];
-    const src = g.index ? g.index.array : null, count = src ? src.length : pos.count;
-    for (let i = 0; i < count; i++) {
-      const vi = src ? src[i] : i;
-      const x = pos.getX(vi), y = pos.getY(vi), z = pos.getZ(vi);
-      const key = Math.round(x * 2e3) + '_' + Math.round(y * 2e3) + '_' + Math.round(z * 2e3);
-      let k = map.get(key);
-      if (k === undefined) { k = verts.length / 3; verts.push(x, y, z); map.set(key, k); }
-      idx.push(k);
-    }
-    const out = new THREE.BufferGeometry();
-    out.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
-    out.setIndex(idx); out.computeVertexNormals(); return out;
-  }
-
   // half-width of the body at (x, y): plan-view rounding at the ends and tumblehome
   const xF = S.front, xR = S.rear;
   function halfW(x, y, glass) {
@@ -258,9 +244,9 @@ export function buildVehicle(THREE, id, opts = {}) {
   }
   function extrudeProfile(shape0, width, glass, segs = 28) {
     const bev = glass ? 0.05 : 0.075;
-    const shape = resample(shape0, segs);
-    const g0 = new THREE.ExtrudeGeometry(shape, { depth: width - 2 * bev, steps: 1, bevelEnabled: true, bevelThickness: bev, bevelSize: bev * 0.85, bevelOffset: -bev * 0.85, bevelSegments: 4, curveSegments: segs });
-    const g = refine(g0, 0.23, 5);
+    const shape = resample(shape0, compact ? Math.ceil(segs * 0.65) : segs);
+    const g0 = new THREE.ExtrudeGeometry(shape, { depth: width - 2 * bev, steps: 1, bevelEnabled: true, bevelThickness: bev, bevelSize: bev * 0.85, bevelOffset: -bev * 0.85, bevelSegments: compact ? 3 : 4, curveSegments: segs });
+    const g = refine(g0, compact ? 0.34 : 0.23, 5);
     const p = g.attributes.position, half = width / 2, k = width / W;
     const cap = new Int8Array(p.count);
     for (let i = 0; i < p.count; i++) {
@@ -275,7 +261,25 @@ export function buildVehicle(THREE, id, opts = {}) {
       const dy = (halfW(x, y + e, glass) - halfW(x, y - e, glass)) / (2 * e) * k;
       v.set(-dx, -dy, cap[i]).normalize(); nn.setXYZ(i, v.x, v.y, v.z);
     }
-    return out;
+    // The shell carries no UVs. Share exact position/normal pairs only
+    // after assigning cap normals, preserving every crease and silhouette.
+    const ids = new Map(), xyz = [], normals = [], indices = [];
+    for (let i = 0; i < p.count; i++) {
+      const key = p.getX(i) + ',' + p.getY(i) + ',' + p.getZ(i) + ',' + nn.getX(i) + ',' + nn.getY(i) + ',' + nn.getZ(i);
+      let index = ids.get(key);
+      if (index === undefined) {
+        index = ids.size;
+        ids.set(key, index);
+        xyz.push(p.getX(i), p.getY(i), p.getZ(i));
+        normals.push(nn.getX(i), nn.getY(i), nn.getZ(i));
+      }
+      indices.push(index);
+    }
+    const shell = new THREE.BufferGeometry();
+    shell.setAttribute('position', new THREE.Float32BufferAttribute(xyz, 3));
+    shell.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    shell.setIndex(indices);
+    return shell;
   }
 
   // ---------- lower body (tub) ----------
@@ -758,7 +762,7 @@ export function buildVehicle(THREE, id, opts = {}) {
   const wheels = [];
   const tyreGeo = (() => {
     const r = S.tyreR, w = S.tyreW, rr = r * (isV8 ? 0.72 : 0.62), pts = [];
-    const n = 18;
+    const n = compact ? 9 : 18;
     pts.push(new THREE.Vector2(rr, -w / 2 + 0.02));
     for (let i = 0; i <= n; i++) { // sidewall bulge to tread shoulder
       const t = i / n, rad = rr + (r - 0.02 - rr) * t, bul = Math.sin(t * Math.PI) * 0.018 + 0.01 * t;
@@ -767,9 +771,7 @@ export function buildVehicle(THREE, id, opts = {}) {
     pts.push(new THREE.Vector2(r - 0.005, -w / 2 + 0.01), new THREE.Vector2(r, -w / 2 + 0.03), new THREE.Vector2(r, w / 2 - 0.03), new THREE.Vector2(r - 0.005, w / 2 - 0.01));
     for (let i = n; i >= 0; i--) { const t = i / n, rad = rr + (r - 0.02 - rr) * t, bul = Math.sin(t * Math.PI) * 0.018 + 0.01 * t; pts.push(new THREE.Vector2(rad, w / 2 + bul)); }
     pts.push(new THREE.Vector2(rr, w / 2 - 0.02));
-    const g = new THREE.LatheGeometry(pts, 64);
-    // remap uv: u around, v = 0..1 across profile; tread in the middle rows
-    const uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setX(i, uv.getX(i) * 1);
+    const g = new THREE.LatheGeometry(pts, compact ? 44 : 64);
     g.rotateX(Math.PI / 2); // axle along z
     return g;
   })();
@@ -798,7 +800,14 @@ export function buildVehicle(THREE, id, opts = {}) {
   for (const [x, side, isFront] of [[fx, -1, true], [fx, 1, true], [-fx, -1, false], [-fx, 1, false]]) {
     const pivot = new THREE.Group(); pivot.position.set(x, S.tyreR, side * S.track / 2); car.add(pivot);
     const spin = makeWheel(side); pivot.add(spin);
-    const disc = add(new THREE.CylinderGeometry(rimR - 0.04, rimR - 0.04, 0.03, 32), M.disc, pivot); disc.rotation.x = Math.PI / 2; disc.position.z = side * 0.01;
+    // Rotor follows the hub, caliper stays on the upright. Concentric
+    // machined rings catch the strip lighting through the spokes.
+    if (!compact) for (const r of [rimR - 0.052, rimR - 0.068, 0.109]) {
+      const ring = add(new THREE.TorusGeometry(r, 0.0014, 3, 40), M.chrome, spin);
+      ring.position.z = side * 0.025;
+      ring.castShadow = false;
+    }
+    const disc = add(new THREE.CylinderGeometry(rimR - 0.04, rimR - 0.04, 0.03, 32), M.disc, spin); disc.rotation.x = Math.PI / 2; disc.position.z = side * 0.01;
     const cal = rbox(0.12, 0.08, 0.06, 0.02, M.caliper, pivot); cal.position.set(isFront ? -0.02 : 0.02, rimR - 0.07, side * 0.02); cal.rotation.z = isFront ? 0.6 : -0.6;
     wheels.push({ pivot, spin, front: isFront, side, baseY: S.tyreR, x, z: side * S.track / 2 });
   }
@@ -829,10 +838,12 @@ export function buildVehicle(THREE, id, opts = {}) {
       g.fillStyle = '#000'; g.fillRect(0, 0, w, h);
       const blob = (cx, cy, rx, ry, a) => { const gr = g.createRadialGradient(cx, cy, 0, cx, cy, 1); gr.addColorStop(0, `rgba(255,255,255,${a})`); gr.addColorStop(1, 'rgba(255,255,255,0)');
         g.save(); g.translate(cx, cy); g.scale(rx, ry); g.translate(-cx, -cy); g.fillStyle = gr; g.beginPath(); g.arc(cx, cy, 1, 0, 7); g.fill(); g.restore(); };
-      blob(w / 2, h / 2, w * 0.5, h * 0.48, 0.55);          // body footprint
-      for (const fxp of [0.5 + (fx / L), 0.5 - (fx / L)]) for (const fy of [0.2, 0.8]) blob(w * fxp + (xF + xR) / 2 / L * -w, h * fy, w * 0.09, h * 0.16, 0.9); // tyres
+      // The chassis blocks ambient light along the wheelbase even
+      // when the key light is behind the car.
+      for (const centre of [0.32, 0.5, 0.68]) blob(w * centre, h / 2, w * 0.31, h * 0.48, 0.72);          // body footprint
+      for (const fxp of [0.5 + (fx / L), 0.5 - (fx / L)]) for (const fy of [0.5 - S.track / (2 * Wd), 0.5 + S.track / (2 * Wd)]) blob(w * fxp + (xF + xR) / 2 / L * -w, h * fy, w * 0.085, h * 0.16, 1); // tyres
     }));
-    const contact = new THREE.Mesh(new THREE.PlaneGeometry(L, Wd), new THREE.MeshBasicMaterial({ color: 0x000000, alphaMap: t, transparent: true, depthWrite: false, opacity: 0.78, polygonOffset: true, polygonOffsetFactor: -4 }));
+    const contact = new THREE.Mesh(new THREE.PlaneGeometry(L, Wd), new THREE.MeshBasicMaterial({ color: 0x000000, alphaMap: t, transparent: true, depthWrite: false, opacity: 0.91, polygonOffset: true, polygonOffsetFactor: -4 }));
     contact.rotation.x = -Math.PI / 2; contact.position.set((xF + xR) / 2, 0.012, 0); contact.renderOrder = 2;
     car.add(contact);
   }
@@ -851,24 +862,9 @@ export function buildVehicle(THREE, id, opts = {}) {
       if (list.length < 2) continue;
       const parts = list.map((m) => {
         m.updateMatrix();
-        const g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
-        g.applyMatrix4(m.matrix);
-        if (!g.attributes.normal) g.computeVertexNormals();
-        return g;
+        return m.geometry.clone().applyMatrix4(m.matrix);
       });
-      const count = parts.reduce((n, g) => n + g.attributes.position.count, 0);
-      const pos = new Float32Array(count * 3), nor = new Float32Array(count * 3), uv = new Float32Array(count * 2);
-      let o = 0;
-      for (const g of parts) {
-        const n = g.attributes.position.count;
-        pos.set(g.attributes.position.array, o * 3); nor.set(g.attributes.normal.array, o * 3);
-        if (g.attributes.uv) uv.set(g.attributes.uv.array, o * 2);
-        o += n; g.dispose();
-      }
-      const merged = new THREE.BufferGeometry();
-      merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-      merged.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
-      merged.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+      const merged = pack(THREE, parts);
       const mesh = new THREE.Mesh(merged, list[0].material);
       mesh.castShadow = list[0].castShadow; mesh.receiveShadow = true;
       for (const m of list) node.remove(m);
