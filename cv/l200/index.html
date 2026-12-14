@@ -15,9 +15,9 @@
 <link rel="icon" href="/favicon.ico">
 <link rel="preload" href="/assets/fonts/inter-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" as="image" href="/assets/posters/drive-studio-1600.webp" imagesrcset="/assets/posters/drive-studio-900.webp 900w, /assets/posters/drive-studio-1600.webp 1600w" imagesizes="100vw" fetchpriority="high">
-<link rel="modulepreload" href="/assets/scene-shell.js?v=17">
-<link rel="modulepreload" href="/l200/studio.js?v=15">
-<link rel="modulepreload" href="/l200/pkm-drive.js?v=15">
+<link rel="modulepreload" href="/assets/scene-shell.js?v=18">
+<link rel="modulepreload" href="/l200/studio.js?v=16">
+<link rel="modulepreload" href="/l200/pkm-drive.js?v=16">
 <script>
 // Pick the renderer before any script loads, so the right engine downloads in parallel.
 // Same rule as src/engine-choice.js: modern for capable computers, Accra's lighter engine for phones and weak chips.
@@ -37,7 +37,7 @@
   window.__pkmEngine = engine;
   const preload = document.createElement('link');
   preload.rel = 'modulepreload'; // Accra imports the same file as a module, so the cache entry is shared
-  preload.href = engine === 'modern' ? '/l200/studio-high.js?v=3' : '/accra3d/engine.min.js?v=3';
+  preload.href = engine === 'modern' ? '/l200/studio-high.js?v=3' : '/accra3d/engine.min.js?v=4';
   document.head.appendChild(preload);
 }
 </script>
@@ -240,7 +240,7 @@ body:not([data-mode="drive"]) .pkm-touch{display:none!important}
 <p class="foot showroom-only">Original vehicles designed for this study. Engine sounds are synthesised live.<br>Part of the <a href="/#lab">Lab</a> on <a href="/">pkm.hayalows.com</a> · Also try <a href="/accra3d/">Accra 3D</a></p>
 
 </div>
-<script type="module" src="/assets/scene-shell.js?v=17"></script>
+<script type="module" src="/assets/scene-shell.js?v=18"></script>
 <script src="/analytics-tracker.js?v=3" defer></script>
 </body>
 </html>
