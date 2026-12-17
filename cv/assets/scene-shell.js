@@ -7,6 +7,7 @@ const stage = document.querySelector('#stage');
 const controls = document.querySelector('[data-scene-controls]');
 const status = intro.querySelector('[role="status"]');
 const retry = intro.querySelector('[data-scene-retry]');
+const open = intro.querySelector('[data-scene-open]');
 const studio = intro.dataset.scene === 'studio';
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const params = new URLSearchParams(location.search);
@@ -58,7 +59,7 @@ function showStills() {
 }
 const shell = {
   reducedMotion, revealed,
-  get running() { return phase === 'loading' || phase === 'ready'; },
+  get running() { return phase !== 'failed'; },
   progress(message) { if (phase === 'loading') status.textContent = message; },
   yieldFrame() { return new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0))); },
   watchCanvas(canvas) {
@@ -66,27 +67,23 @@ const shell = {
   },
   ready() {
     if (phase !== 'loading') return;
-    phase = 'ready';
     stopLoading();
-    const hadIntroFocus = intro.contains(document.activeElement);
-    document.body.dataset.sceneState = 'ready';
-    stage.removeAttribute('inert');
-    stage.removeAttribute('aria-hidden');
-    const canvas = shell.gl.canvas;
-    canvas.tabIndex = 0;
-    if (studio && !canvas.hasAttribute('aria-label')) canvas.setAttribute('aria-label', '3D showroom. Drag to orbit, scroll to zoom, click a door to open it.');
-    controls.hidden = false;
-    if (hadIntroFocus) canvas.focus({ preventScroll: true });
-    intro.setAttribute('inert', '');
-    const done = () => {
-      if (phase === 'ready') intro.hidden = preview.hidden = true;
-      reveal();
-    };
-    if (reducedMotion.matches) done(); else setTimeout(done, 720);
+    // Do not dismiss the text route or hijack the next key press when the
+    // interactive scene becomes ready while the visitor uses the still view.
+    if (open && (intro.contains(document.activeElement) || intro.querySelector('details[open]'))) {
+      phase = 'awaiting';
+      document.body.dataset.sceneState = 'awaiting';
+      status.textContent = 'The 3D view is ready.';
+      open.hidden = false;
+      if (document.activeElement === retry) open.focus({ preventScroll: true });
+      retry.hidden = true;
+      return;
+    }
+    activate();
   },
   fail(message) {
     if (phase === 'failed') return;
-    const hadSceneFocus = controls.contains(document.activeElement) || stage.contains(document.activeElement);
+    const hadSceneFocus = controls.contains(document.activeElement) || stage.contains(document.activeElement) || document.activeElement === open;
     phase = 'failed';
     stopLoading();
     // A native modal stays in the top layer even when its parent is hidden.
@@ -95,6 +92,7 @@ const shell = {
       for (const dialog of region.querySelectorAll('dialog[open]')) dialog.close();
     }
     controls.hidden = stage.hidden = true;
+    if (open) open.hidden = true;
     stage.setAttribute('inert', '');
     stage.setAttribute('aria-hidden', 'true');
     intro.hidden = preview.hidden = retry.hidden = false;
@@ -106,6 +104,27 @@ const shell = {
     if (hadSceneFocus) retry.focus({ preventScroll: true });
   },
 };
+function activate(focusCanvas = false) {
+  phase = 'ready';
+  document.body.dataset.sceneState = 'ready';
+  stage.removeAttribute('inert');
+  stage.removeAttribute('aria-hidden');
+  const canvas = shell.gl.canvas;
+  canvas.tabIndex = 0;
+  if (studio && !canvas.hasAttribute('aria-label')) canvas.setAttribute('aria-label', '3D showroom. Drag to orbit, scroll to zoom, click a door to open it.');
+  controls.hidden = false;
+  // Retain temporary compatibility with an old HTML file lacking the button.
+  if (focusCanvas || intro.contains(document.activeElement)) canvas.focus({ preventScroll: true });
+  intro.setAttribute('inert', '');
+  const done = () => {
+    if (phase === 'ready') intro.hidden = preview.hidden = true;
+    reveal();
+  };
+  if (reducedMotion.matches) done(); else setTimeout(done, 720);
+}
+open?.addEventListener('click', () => {
+  if (phase === 'awaiting') activate(true);
+});
 document.addEventListener('visibilitychange', visibilityChanged);
 visibilityChanged();
 shell.progress('Loading the 3D view…');
@@ -136,21 +155,21 @@ async function start() {
     // Ask for the chosen engine, shared vehicle code and baked light in
     // parallel. The second renderer and the unused courses stay off the wire.
     preload(engine === 'modern' ? '/l200/studio-high.js?v=3' : '/accra3d/engine.min.js?v=4');
-    preload('/l200/pkm-drive.js?v=19');
+    preload('/l200/pkm-drive.js?v=20');
     if (engine === 'legacy' && window.DecompressionStream && (params.get('mood') || 'studio') === 'studio' && params.get('mode') !== 'drive') {
       preload('/l200/studio-probe-v4.bin', true);
     }
-    const { startStudio } = await import('/l200/studio.js?v=20');
+    const { startStudio } = await import('/l200/studio.js?v=21');
     if (shell.running && !gl.isContextLost()) await startStudio(shell);
     else shell.fail('The 3D view lost its graphics connection.');
   } else {
     preload('/accra3d/engine.min.js?v=4');
     preload('/accra3d/motion.js?v=3');
     if (['volta', 'regent'].includes(params.get('drive'))) {
-      preload('/l200/pkm-drive.js?v=19');
-      preload('/accra3d/drive-mode.js?v=20');
+      preload('/l200/pkm-drive.js?v=20');
+      preload('/accra3d/drive-mode.js?v=21');
     }
-    const { startAccra } = await import('/accra3d/city.min.js?v=22');
+    const { startAccra } = await import('/accra3d/city.min.js?v=23');
     if (shell.running && !gl.isContextLost()) await startAccra(shell);
     else shell.fail('The 3D view lost its graphics connection.');
   }

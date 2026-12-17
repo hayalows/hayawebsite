@@ -1,13 +1,18 @@
-import * as drive from '/l200/pkm-drive.js?v=19';
+import * as drive from '/l200/pkm-drive.js?v=20';
 import { createRoadSurface, trafficContact } from './motion.js?v=3';
 
-export function mountDrive({ THREE, scene, camera, renderer, controls, ROAD, roadXAt, JUB, TMP, jw, colliders, gates, traffic, params, stopTour }) {
+export function mountDrive({ THREE, scene, camera, renderer, controls, ROAD, roadXAt, JUB, TMP, jw, colliders, gates, traffic, params, prepareDrive, fitFov, weather }) {
   const $ = (id) => document.getElementById(id);
+  // Storage is optional (for example in a privacy-restricted embed).
+  // Choices still apply to this drive even if they can't survive a reload.
+  const session = new Map();
   const store = {
     get(key, fallback) {
+      if (session.has(key)) return session.get(key);
       try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
     },
     set(key, value) {
+      session.set(key, value);
       try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
     },
   };
@@ -36,7 +41,7 @@ export function mountDrive({ THREE, scene, camera, renderer, controls, ROAD, roa
   const vehicles = {};
   let ctrl, hud, bar, active = false, last = 0, statusTimer, place = 'Liberation Road';
   const picker = $('drivePick');
-  let saved;
+  let saved, weatherSelect;
   const previousPosition = new THREE.Vector3(), previousTarget = new THREE.Vector3();
   let previousAutoRotate;
   const bounds = { minX: -470, maxX: 640, minZ: -880, maxZ: 880 };
@@ -173,11 +178,11 @@ export function mountDrive({ THREE, scene, camera, renderer, controls, ROAD, roa
   picker.addEventListener('close', () => { if (!active) $('takeWheel').focus({ preventScroll: true }); });
 
   function start(spawn) {
-    stopTour();
+    prepareDrive();
     $('views').open = $('sceneSettings').open = false;
     previousPosition.copy(camera.position);
     previousTarget.copy(controls.target);
-    saved = { near: camera.near, far: camera.far, fov: camera.fov };
+    saved = { near: camera.near, far: camera.far };
     previousAutoRotate = controls.autoRotate;
     controls.autoRotate = false;
     for (const v of Object.values(vehicles)) scene.remove(v.root);
@@ -211,12 +216,25 @@ export function mountDrive({ THREE, scene, camera, renderer, controls, ROAD, roa
           },
         },
       });
+      const weatherControl = document.createElement('label');
+      weatherControl.className = 'pkm-bar__sel wide drive-weather';
+      weatherControl.innerHTML = '<span>Weather</span><select aria-label="Weather"><option value="dry">Dry</option><option value="wet">After rain</option><option value="rain">Rain</option></select>';
+      const more = bar.el.querySelector('.pkm-bar__more');
+      more.querySelector('.pkm-bar__menu').insertBefore(weatherControl, more.querySelector('.pkm-bar__keys'));
+      weatherSelect = weatherControl.querySelector('select');
+      weatherSelect.addEventListener('change', () => {
+        weather.apply(weatherSelect.value);
+        more.open = false;
+        renderer.domElement.focus({ preventScroll: true });
+      });
     } else ctrl.setVehicle(vehicle);
+    weatherSelect.value = weather.current();
     ctrl.place(spawn.x, spawn.z, spawn.yaw);
     controls.enabled = false;
     camera.far = 3000;
     camera.updateProjectionMatrix();
     active = true;
+    $('tSpin').disabled = true; // Orbit is an Explore control, not a driving camera mode.
     document.body.classList.add('driving');
     hud.el.hidden = false; place = '';
     ctrl.cycleCamera(ctrl.camMode || 'chase');
@@ -265,7 +283,9 @@ export function mountDrive({ THREE, scene, camera, renderer, controls, ROAD, roa
     hud.el.hidden = true; bar.show(false);
     $('miniPlace').textContent = 'Site plan';
     document.body.classList.remove('driving');
-    camera.near = saved.near; camera.far = saved.far; camera.fov = saved.fov;
+    $('tSpin').disabled = false;
+    camera.near = saved.near; camera.far = saved.far;
+    fitFov(); // The screen may have changed shape during the drive.
     camera.position.copy(previousPosition); camera.updateProjectionMatrix();
     controls.target.copy(previousTarget);
     controls.autoRotate = previousAutoRotate;

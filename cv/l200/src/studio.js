@@ -4,7 +4,7 @@ import { buildShowroom, buildCourse } from './world.js';
 import { adaptLegacyThree } from './legacy.js';
 import { chooseEngine } from './engine-choice.js';
 
-import { buildVehicle, holdOcclusion, SPECS, VehicleAudio, DriveController, makeCollider, createHud, createTouch, createDriveBar, veil, paintNavMap, DRIVE_HINT, HUD_CSS } from '/l200/pkm-drive.js?v=19';
+import { buildVehicle, holdOcclusion, SPECS, VehicleAudio, DriveController, makeCollider, createHud, createTouch, createDriveBar, veil, paintNavMap, DRIVE_HINT, HUD_CSS } from '/l200/pkm-drive.js?v=20';
 
 export async function startStudio(shell) {
 const $ = (s, r = document) => r.querySelector(s);
@@ -121,7 +121,11 @@ const env = {
   adaptiveBrakes: true,
   tyreContact: (x, z) => course?.grip(x, z) ?? floorContact,
   groundY: (x, z) => course?.grip(x, z).height ?? 0,
-  respawn: (d) => { const c = course.trackDist(d.x, d.z), p = course.samples[c.i], q = course.samples[(c.i + 3) % course.samples.length]; return { x: p.x, z: p.z, yaw: Math.atan2(q.x - p.x, q.z - p.z) }; },
+  respawn: (d) => {
+    const c = course.trackDist(d.x, d.z), p = course.samples[c.i], q = course.samples[(c.i + 3) % course.samples.length];
+    resetCones(); // keyboard and menu both reset the car and the slalom
+    return { x: p.x, z: p.z, yaw: Math.atan2(q.x - p.x, q.z - p.z) };
+  },
   dustColor: 0xa4805a, night: false,
   navMap(g, w, h, d) {
     const lap = course.trackDist(d.x, d.z), total = course.samples.length;
@@ -148,7 +152,7 @@ const drive = new DriveController({ THREE, scene, camera, dom: canvas, vehicle: 
 createTouch($('#stage'), drive);
 const driveBar = createDriveBar($('#stage'), drive, {
   exitLabel: 'Showroom', onExit: () => switchMode('showroom'),
-  resetLabel: 'Reset car and cones', onReset: () => { drive.recover(); resetCones(); },
+  resetLabel: 'Reset car and cones',
 });
 // A background tab may not get another frame. Stop the starter and running
 // engine on loss, even during the track fade. Retry creates a fresh page.
@@ -287,11 +291,17 @@ function renderVehicleInfo() {
   $('#kicker').textContent = `${S.brand} · 2027`; $('#vname').textContent = S.name; $('#trim').textContent = S.trim; $('#tagline').textContent = S.tagline;
   $('#chips').innerHTML = S.chips.map((c) => `<li>${c}</li>`).join('');
   $$('[data-car]').forEach((b) => b.setAttribute('aria-current', b.dataset.car === carId));
-  $('#swatches').innerHTML = S.paints.map((p, i) => `<button class="swatch" style="--sw:${p.hex}" data-paint="${i}" aria-pressed="${i === car().paintIndex}" aria-label="${p.name}" title="${p.name}"></button>`).join('');
-  $('#paintName').textContent = S.paints[car().paintIndex].name;
+  $('#swatches').innerHTML = S.paints.map((p, i) => `<button class="swatch" style="--sw:${p.hex}" data-paint="${i}" aria-label="${p.name}" title="${p.name}"></button>`).join('');
   $('[data-panel="tailgate"]').textContent = carId === 'volta' ? 'Tailgate' : 'Liftgate';
-  $('#accraLink').href = `/accra3d/?drive=${carId}&paint=${car().paintIndex}`;
   document.title = `PKM ${S.name} · Drive Studio · Papa Kojo`;
+  syncPaint();
+}
+function syncPaint() {
+  const { spec, paintIndex } = car();
+  // Keep each choice in the DOM when applying paint so focus stays on it.
+  $$('#swatches [data-paint]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.paint === paintIndex));
+  $('#paintName').textContent = spec.paints[paintIndex].name;
+  $('#accraLink').href = `/accra3d/?drive=${carId}&paint=${paintIndex}`;
 }
 function syncToggles() {
   const st = car().state;
@@ -313,7 +323,7 @@ $$('[data-car]').forEach((b) => b.addEventListener('click', () => selectCar(b.da
 $('#swatches').addEventListener('click', (e) => {
   const b = e.target.closest('[data-paint]'); if (!b) return;
   const i = +b.dataset.paint, p = car().spec.paints[i]; car().setPaint(p.hex, p.metal); car().paintIndex = i;
-  store.set('pkm.drive.paint.' + carId, i); renderVehicleInfo(); audio.click(2600, 0.08, 0.02);
+  store.set('pkm.drive.paint.' + carId, i); syncPaint(); audio.click(2600, 0.08, 0.02);
   if (p.name === 'Kente Gold') secret('gold', 'Kente Gold', 'The only paint with a story woven in.');
 });
 $$('[data-panel]').forEach((b) => b.addEventListener('click', () => togglePanel(b.dataset.panel)));
@@ -336,7 +346,17 @@ if (shell.gl && typeof shell.gl.texStorage2D !== 'function') {
   const option = $('#quality option[value=high]');
   option.disabled = true; option.textContent = 'High (needs WebGL 2)';
 }
-$('#quality').addEventListener('change', (e) => { store.set('pkm.drive.quality', e.target.value); const u = new URL(location.href); u.searchParams.delete('quality'); u.searchParams.set('car', carId); location.replace(u); });
+$('#quality').addEventListener('change', (e) => {
+  const next = e.target.value;
+  store.set('pkm.drive.quality', next);
+  const u = new URL(location.href);
+  u.searchParams.set('quality', next);
+  u.searchParams.set('car', carId);
+  u.searchParams.set('mood', mood);
+  // A track deep link may still be in the address bar after returning here.
+  if (mode === 'showroom') u.searchParams.delete('mode');
+  location.replace(u);
+});
 function syncSound() {
   $('#mute').setAttribute('aria-pressed', !audio.muted);
   $('#mute').textContent = audio.muted ? 'Sound off' : 'Sound on';
@@ -473,9 +493,26 @@ function toast(title, msg) {
 // ---------------------------------------------------------------- picking
 const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
 let downAt = null;
-canvas.addEventListener('pointerdown', (e) => { downAt = [e.clientX, e.clientY]; });
+const movedTooFar = (e, start) => Math.hypot(e.clientX - start.x, e.clientY - start.y) > 6;
+canvas.addEventListener('pointerdown', (e) => {
+  downAt = mode === 'showroom' && (!e.isPrimary || e.button !== 0)
+    ? null : { x: e.clientX, y: e.clientY, id: e.pointerId, mode };
+});
+// A drag or pinch is not a showroom click, even if it ends where it began.
+addEventListener('pointermove', (e) => {
+  if (downAt?.mode === 'showroom' && downAt.id === e.pointerId && movedTooFar(e, downAt)) downAt = null;
+}, { passive: true });
+const clearShowroomPointer = (e) => {
+  if (downAt?.mode === 'showroom' && downAt.id === e.pointerId) downAt = null;
+};
+canvas.addEventListener('pointercancel', clearShowroomPointer);
+canvas.addEventListener('lostpointercapture', clearShowroomPointer);
+addEventListener('pointerup', clearShowroomPointer);
 canvas.addEventListener('pointerup', (e) => {
-  if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 6) return;
+  const start = downAt;
+  if (!start || start.mode !== mode || movedTooFar(e, start)) return;
+  if (mode === 'showroom' && (e.pointerId !== start.id || !e.isPrimary || e.button !== 0)) return;
+  downAt = null;
   const hit = pick(e); if (!hit) return;
   const o = hit.object, click = o.userData.click;
   if (o.userData.panel && o.userData.car === carId && mode === 'showroom') return togglePanel(o.userData.panel);

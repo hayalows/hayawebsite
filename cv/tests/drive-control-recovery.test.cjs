@@ -56,6 +56,13 @@ function fixture(Controller, spec, env = {}) {
     });
     window.dispatchEvent(event);
   }
+  function pointer(type, id, { button = type === 'pointermove' ? -1 : 0, buttons = /up|cancel/.test(type) ? 0 : 1, x = 0, y = 0, pointerType = 'touch' } = {}) {
+    const target = type === 'pointerdown' ? canvas : window;
+    const event = new Event(type);
+    for (const [name, value] of Object.entries({ pointerId: id, button, buttons, clientX: x, clientY: y, pointerType }))
+      Object.defineProperty(event, name, { value });
+    target.dispatchEvent(event);
+  }
   const blur = () => { focus = false; window.dispatchEvent(new Event('blur')); };
   const refocus = () => { focus = true; window.dispatchEvent(new Event('focus')); };
   const visibility = (hidden) => { doc.hidden = hidden; doc.dispatchEvent(new Event('visibilitychange')); };
@@ -68,7 +75,7 @@ function fixture(Controller, spec, env = {}) {
   };
   drive.setEnabled(true); drive.dyn.engine = true;
   return {
-    drive, camera, vehicle, events, sound, key, blur, refocus, visibility, focusToolbar,
+    drive, camera, vehicle, events, sound, key, pointer, blur, refocus, visibility, focusToolbar,
     get touchResets() { return touchResets; },
     pad(throttle, steering = 0, jump = false) {
       gamepad = [{
@@ -255,4 +262,38 @@ test('forward and reverse controls recover from a stopped synthetic traffic queu
     assert.ok(d.dyn.z > 23 && d.dyn.vx > 5);
     assert.equal(f.events.filter(e => e.type === 'impact').length, contacts.length, 'the adjacent lane stays clear');
   }
+});
+
+
+test('driving camera follows only the finger that began the drag, not the accelerator finger', async () => {
+  const [{ DriveController }, { SPECS }] = await modules;
+  const f = fixture(DriveController, SPECS.volta); const d = f.drive;
+  f.pointer('pointerdown', 21, { x: 100, y: 100 });
+  f.pointer('pointermove', 99, { x: 800, y: 300 });
+  assert.equal(d.orbitYaw, 0, 'the other finger must not move the camera');
+  f.pointer('pointerup', 99);
+  assert.equal(d.dragging, true, 'the other finger must not end the camera drag');
+  f.pointer('pointermove', 21, { x: 120, y: 100 });
+  assert.ok(d.orbitYaw < 0);
+  f.pointer('pointercancel', 21);
+  assert.equal(d.dragging, false);
+  const after = d.orbitYaw;
+  f.pointer('pointermove', 21, { x: 200 });
+  assert.equal(d.orbitYaw, after);
+});
+
+test('right click and a missed mouse release cannot keep moving the driving camera', async () => {
+  const [{ DriveController }, { SPECS }] = await modules;
+  const f = fixture(DriveController, SPECS.regent); const d = f.drive;
+  f.pointer('pointerdown', 1, { pointerType: 'mouse', button: 2, buttons: 2 });
+  f.pointer('pointermove', 1, { pointerType: 'mouse', buttons: 2, x: 80 });
+  assert.equal(d.orbitYaw, 0);
+  assert.equal(d.dragging, false);
+  f.pointer('pointerdown', 1, { pointerType: 'mouse' });
+  f.pointer('pointermove', 1, { pointerType: 'mouse', x: 10 });
+  assert.ok(d.orbitYaw < 0);
+  const before = d.orbitYaw;
+  f.pointer('pointermove', 1, { pointerType: 'mouse', buttons: 0, x: 70 });
+  assert.equal(d.orbitYaw, before);
+  assert.equal(d.dragging, false);
 });

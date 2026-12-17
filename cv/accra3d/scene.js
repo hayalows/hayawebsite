@@ -853,7 +853,12 @@ async function bakeCityVisibility() {
   cullInstances();
   skyVisStatus = 'ready';
   const t0 = performance.now(); // fade in over a second instead of popping
-  const fade = () => { const k = Math.min(1, (performance.now() - t0) / 1000); LOOK.setSkyVisibility(skyVisibility, k); sceneDirty = true; if (k < 1) requestAnimationFrame(fade); };
+  const fade = () => {
+    const k = Math.min(1, (performance.now() - t0) / 1000);
+    LOOK.setSkyVisibility(skyVisibility, k); sceneDirty = true;
+    if (k < 1) requestAnimationFrame(fade);
+    else probeStale = true;
+  };
   fade();
 }
 
@@ -890,7 +895,7 @@ const RAIN = createRain(THREE, { count: IS_MOBILE ? 4500 : 9000 });
 // Wet ground mirrors the street on desktop GPUs; phones keep the sky light only.
 const PROBE = IS_MOBILE ? null : createReflectionProbe(THREE, renderer, { size: 256, far: 400, skipFaces: [3] }); // −Y: ground reflections never look down
 const probeEye = new THREE.Vector3();
-let probeStamp = 0;
+let probeStamp = 0, probeStale = true;
 scene.add(RAIN.object);
 let envIntensity = 1;
 
@@ -901,6 +906,7 @@ function setSunElevation(elev, refreshEnv) {
   if (elev !== TIME.elevation || WEATHER.mode !== envWeather) {
     envStamp++;
     envWeather = WEATHER.mode;
+    probeStale = true;
   }
   TIME.elevation = elev;
   const phi = (90 - elev) * DEG;
@@ -974,6 +980,7 @@ async function rebuildEnvironment() {
         else { scene.environment = envRT.texture; assignGlossyEnv(true); } // WebGL1 uses the same image-based sky
         setEnvIntensity(envIntensity);
         if (old) old.dispose();
+        probeStale = true;
         sceneDirty = true;
         break;
       }
@@ -2538,6 +2545,11 @@ BUILD.push(['Growing the city around it', function buildCity() {
    and tail lights glow after sunset. Parked motorcade and temple car park.
    ===================================================================== */
 const TRAFFIC = { vehicles: [], lanes: [], enabled: true, phase: 0, clock: 0 };
+function syncTrafficVisibility() {
+  for (const item of [...(TRAFFIC.meshes || []), ...(TRAFFIC.lights || [])]) item.visible = TRAFFIC.enabled;
+  probeStale = true;
+  sceneDirty = true;
+}
 
 /** Side-profile extrusion → body with vertex colours (white body, dark glass, black tyres). */
 // A single atlas for the entire fleet. Layers, glass seals, grille slats and
@@ -2777,6 +2789,7 @@ BUILD.push(['Starting the traffic', function buildTraffic() {
   headPts.frustumCulled = tailPts.frustumCulled = false;
   scene.add(headPts, tailPts);
   TRAFFIC.meshes = [...Object.values(meshes), ...Object.values(trims), ...Object.values(shadows)]; TRAFFIC.lights = [headPts, tailPts];
+  syncTrafficVisibility(); // The visitor can turn traffic off before these assets exist.
   UPDATE_NIGHT.push((n) => { headMat.opacity = n * 0.95; runningLights = n * 0.42; });
 
   /* ---- signal cycle: NS green 22 s · amber 3 s · all-red 3 s · EW green 16 s · amber 3 s · all-red 3 s ---- */
@@ -2917,7 +2930,10 @@ function showInfo(key) {
   $('infoL').innerHTML = d.l.map(([a, b]) => `<li><b>${a}</b><span>${b}</span></li>`).join('');
   $('info').classList.remove('hide');
 }
-$('infoX').addEventListener('click', () => $('info').classList.add('hide'));
+$('infoX').addEventListener('click', () => {
+  $('info').classList.add('hide');
+  $('views').querySelector('summary').focus({ preventScroll: true });
+});
 
 /* ---------------- viewpoints ---------------- */
 let VIEWS = {};
@@ -3021,7 +3037,7 @@ function startTour() {
   tour = { progress: 0, paused: manual, index: -1, manual, orbit: controls.autoRotate, lastTime: performance.now() };
   controls.autoRotate = false;
   seekTour(0, 1500);
-  $('tour').classList.add('on'); $('tour').textContent = manual ? 'Tour open' : 'Pause tour';
+  $('tour').classList.add('on'); syncTourButton();
   $('tour').setAttribute('aria-pressed', 'true');
   $('info').classList.add('hide');
   document.querySelectorAll('#dock [data-view]').forEach((b) => { b.classList.remove('on'); b.setAttribute('aria-pressed', 'false'); });
@@ -3035,7 +3051,9 @@ function stopTour(arrived = false) {
   controls.enabled = true;
   controls.update();
   $('tour').classList.remove('on'); $('tour').textContent = 'Guided tour'; $('tour').setAttribute('aria-pressed', 'false');
-  $('caption').classList.remove('show');
+  const caption = $('caption');
+  if (caption.contains(document.activeElement)) $('tour').focus({ preventScroll: true });
+  caption.classList.remove('show');
   const views = { 'Liberation Road': 'road', 'The Akwaaba footbridge': 'road', 'Independence Avenue': 'junction', 'Accra Ghana Temple': 'temple' };
   const key = arrived ? 'temple' : views[chapter] || 'jubilee';
   showInfo(key);
@@ -3045,12 +3063,16 @@ function stopTour(arrived = false) {
     button.setAttribute('aria-pressed', selected);
   });
 }
+function syncTourButton() {
+  $('tour').textContent = tour.manual ? 'Tour open' : !tour.paused ? 'Pause tour' : tour.progress === 1 ? 'Replay tour' : 'Resume tour';
+}
 function toggleTour() {
   if (!tour) return startTour();
   if (tour.manual) return stopTour();
+  if (tour.paused && tour.progress === 1) seekTour(0, 840);
   tour.paused = !tour.paused;
   tour.lastTime = performance.now();
-  $('tour').textContent = tour.paused ? 'Resume tour' : 'Pause tour';
+  syncTourButton();
 }
 function goToChapter(direction) {
   if (!tour) return;
@@ -3062,9 +3084,14 @@ $('tour').addEventListener('click', toggleTour);
 $('prevChapter').addEventListener('click', () => goToChapter(-1));
 $('nextChapter').addEventListener('click', () => goToChapter(1));
 $('tourSeek').addEventListener('input', (event) => {
-  if (tour) seekTour(Number(event.target.value) / 1000, 500);
+  if (!tour) return;
+  // Scrubbing is inspection, even at the end. Don't hide the active slider
+  // or resume the camera until the visitor asks.
+  tour.paused = true;
+  seekTour(Number(event.target.value) / 1000, 500);
+  syncTourButton();
 });
-$('exitTour').addEventListener('click', () => { stopTour(); $('tour').focus(); });
+$('exitTour').addEventListener('click', () => { stopTour(); $('tour').focus({ preventScroll: true }); });
 renderer.domElement.addEventListener('pointerdown', () => { if (tour) stopTour(); hideHint(); });
 renderer.domElement.addEventListener('wheel', () => { if (tour) stopTour(); hideHint(); }, { passive: true });
 
@@ -3104,7 +3131,7 @@ function updateCameraRig(now) {
     }
     const seek = String(Math.round(tour.progress * 1000));
     if ($('tourSeek').value !== seek) $('tourSeek').value = seek;
-    if (tour.progress >= 1 && !tour.manual && !tour.transition) stopTour(true);
+    if (tour.progress >= 1 && !tour.paused && !tour.transition) stopTour(true);
     return true;
   }
   if (flight) {
@@ -3245,9 +3272,15 @@ $('sunSlider').addEventListener('input', (e) => applyTime(+e.target.value, false
 $('tLabels').addEventListener('click', function () { labelsOn = !labelsOn; this.classList.toggle('on', labelsOn); this.setAttribute('aria-pressed', labelsOn); });
 $('tTraffic').addEventListener('click', function () {
   TRAFFIC.enabled = !TRAFFIC.enabled; this.classList.toggle('on', TRAFFIC.enabled); this.setAttribute('aria-pressed', TRAFFIC.enabled);
-  (TRAFFIC.meshes || []).concat(TRAFFIC.lights || []).forEach((m) => { m.visible = TRAFFIC.enabled; });
+  syncTrafficVisibility();
 });
-$('tSpin').addEventListener('click', function () { controls.autoRotate = !controls.autoRotate; controls.autoRotateSpeed = 0.45; this.classList.toggle('on', controls.autoRotate); this.setAttribute('aria-pressed', controls.autoRotate); });
+$('tSpin').addEventListener('click', function () {
+  // While the tour owns the camera, record the preference to restore on exit.
+  const on = !(tour ? tour.orbit : controls.autoRotate);
+  if (tour) tour.orbit = on;
+  else { controls.autoRotate = on; controls.autoRotateSpeed = 0.45; }
+  this.classList.toggle('on', on); this.setAttribute('aria-pressed', on);
+});
 
 let hintGone = false;
 function hideHint() { if (hintGone) return; hintGone = true; $('hint').style.opacity = 0; }
@@ -3338,10 +3371,13 @@ function loop(now) {
   if (controls.autoRotate) controls.autoRotateSpeed = 0.45 * Math.min(0.1, raw) * 60;
   const animatedCamera = driving || tour || flight || controls.autoRotate;
   const raining = WEATHER.rain > 0 && !shell.reducedMotion.matches;
-  const capturing = PROBE && WEATHER.wet > 0 && !PROBE.ready; // six frames to fill the reflection probe
-  const animated = animatedCamera || (cityReady && TRAFFIC.enabled) || raining || capturing;
   controls.dampingFactor = 1 - Math.pow(0.925, Math.min(raw || 1 / 60, 0.1) * 60);
   if (!updateCameraRig(now)) controls.update();
+  const reflective = PROBE && WEATHER.wet > 0;
+  if (reflective) probeEye.set(camera.position.x, -Math.max(camera.position.y, 1.2), camera.position.z);
+  const capturing = reflective && (!PROBE.ready || PROBE.busy || probeStale ||
+    probeEye.distanceToSquared(PROBE.eye) > 0.09 || (cityReady && TRAFFIC.enabled && now - probeStamp > 2000));
+  const animated = animatedCamera || (cityReady && TRAFFIC.enabled) || raining || capturing;
   if (!animated && !sceneDirty) { budget(0); return; }
   const dt = Math.min(raw, 0.1);
   total += dt;
@@ -3357,15 +3393,12 @@ function loop(now) {
   // ones compile once, with the cube map, instead of again mid-drive.
   if (scene.children.length !== knownChildren || tick % 90 === 0) { knownChildren = scene.children.length; assignGlossyEnv(); }
   if (raining) { RAIN.update(camera, total); LOOK.setTime(total); }
-  if (PROBE && WEATHER.wet > 0) {
-    // One face per frame. The probe is unbound while it is drawn into: a material sampling the
-    // texture it renders to is a feedback loop, and the GPU drops those draws.
-    // Each face renders the city again (about 6 ms on an integrated GPU), so capture only when it
-    // matters: while the camera moves, every 2 s for passing traffic, and to finish a started
-    // cycle; one face every other frame. A still view costs only the sampling (about 1 ms).
-    probeEye.set(camera.position.x, -Math.max(camera.position.y, 1.2), camera.position.z); // mirrored in the road
-    const due = !PROBE.ready || PROBE.busy || probeEye.distanceToSquared(PROBE.eye) > 0.09 || now - probeStamp > 2000;
-    if (due && tick % 2 === 0) {
+  if (reflective) {
+    // One face every other frame. Complete an active capture even when the scene otherwise
+    // idles. Lighting, weather, or traffic can invalidate a cube without moving the camera.
+    if (capturing && tick % 2 === 0) {
+      if (!PROBE.busy) probeStale = false;
+      // A surface must not sample the same texture it is being drawn into.
       LOOK.setProbe(null);
       PROBE.update(scene, probeEye, [RAIN.object], (faceCamera) => cullInstances(faceCamera));
       cullInstances(); // back to the main camera's batches
@@ -3419,9 +3452,10 @@ const detailReady = (async () => {
   if (askedWeather && !weatherSelected) applyWeather(askedWeather);
   else applyTime(TIME.elevation, true);
   cityReady = true;
+  probeStale = true;
   void bakeCityVisibility();
   // Warm the driving code while the visitor looks around, so Drive opens without a wait.
-  const warmDrive = () => { if (!navigator.connection?.saveData) import('./drive-mode.js?v=20').catch(() => {}); };
+  const warmDrive = () => { if (!navigator.connection?.saveData) import('./drive-mode.js?v=21').catch(() => {}); };
   for (const event of ['pointerenter', 'focus']) $('takeWheel').addEventListener(event, warmDrive, { once: true });
   sceneDirty = true;
 })();
@@ -3447,12 +3481,14 @@ async function openDrive(auto = false) {
   button.textContent = 'Opening…';
   loadingDrive = true;
   try {
-    const { mountDrive } = await import('./drive-mode.js?v=20');
+    const { mountDrive } = await import('./drive-mode.js?v=21');
     await detailReady;
     if (!shell.running) return;
     driveMode ??= mountDrive({
       THREE, scene, camera, renderer, controls, ROAD, roadXAt, JUB, TMP, jw,
-      colliders: DRIVE_COLLIDERS, gates: DRIVE_GATES, traffic: TRAFFIC, params, stopTour,
+      colliders: DRIVE_COLLIDERS, gates: DRIVE_GATES, traffic: TRAFFIC, params, fitFov,
+      prepareDrive() { stopTour(); flight = null; },
+      weather: { current: () => WEATHER.mode, apply: applyWeather },
     });
     await driveMode.open(auto);
   } catch {

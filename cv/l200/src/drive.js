@@ -93,7 +93,7 @@ export class DriveController {
     this.lastPose = { x: 0, z: 0, yaw: 0 };
     this.effectsTime = 0;
     this.camPos = new THREE.Vector3(); this.camLook = new THREE.Vector3(); this.fov = camera.fov; this.shake = 0;
-    this.orbitYaw = 0; this.orbitPitch = 0; this.dragging = false; this.cine = null;
+    this.orbitYaw = 0; this.orbitPitch = 0; this.dragging = false; this._dragPointer = null; this.cine = null;
     this._tmp = new THREE.Vector3(); this._tmp2 = new THREE.Vector3(); this._q = new THREE.Quaternion(); this._tmp3 = new THREE.Vector3(); this._skidColor = new THREE.Color();
     this.cameraWant = new THREE.Vector3(); this.cameraTarget = new THREE.Vector3(); this.cameraHeading = new THREE.Vector3();
     this.cabinDirection = new THREE.Vector3(); this.cabinRotation = new THREE.Quaternion();
@@ -132,7 +132,7 @@ export class DriveController {
     this.keys.clear();
     Object.assign(this.touch, NEUTRAL);
     Object.assign(this.input, NEUTRAL);
-    this.dragging = false;
+    this.dragging = false; this._dragPointer = null;
     this.accumulator = 0;
     this._holdT = 0;
     // An analog pedal may still be held after focus, reset, or vehicle change.
@@ -185,12 +185,22 @@ export class DriveController {
     document.addEventListener('focusin', (e) => {
       if (this.enabled && e.target?.closest?.(DRIVE_UI)) this.clearInput();
     });
-    // drag to look around in chase views
-    this.dom.addEventListener('pointerdown', (e) => { if (!this.enabled) return; this.dragging = true; this._px = e.clientX; this._py = e.clientY; this._lookT = 0; });
-    addEventListener('pointerup', () => { this.dragging = false; });
-    addEventListener('pointercancel', () => { this.dragging = false; });
+    // A second finger (for example on a pedal) must never steer the view.
+    const endDrag = (e) => {
+      if (e.pointerId !== this._dragPointer) return;
+      if (e.type === 'pointerup' && e.pointerType === 'mouse' && (e.buttons & 1)) return;
+      this._dragPointer = null; this.dragging = false;
+    };
+    this.dom.addEventListener('pointerdown', (e) => {
+      if (!this.enabled || e.button !== 0 || this._dragPointer !== null) return;
+      this._dragPointer = e.pointerId; this.dragging = true;
+      this._px = e.clientX; this._py = e.clientY; this._lookT = 0;
+    });
+    addEventListener('pointerup', endDrag);
+    addEventListener('pointercancel', endDrag);
     addEventListener('pointermove', (e) => {
-      if (!this.enabled || !this.dragging) return;
+      if (!this.enabled || !this.dragging || e.pointerId !== this._dragPointer) return;
+      if (e.pointerType === 'mouse' && !(e.buttons & 1)) { endDrag(e); return; }
       this.orbitYaw = clamp(this.orbitYaw - (e.clientX - this._px) * 0.006, -Math.PI, Math.PI);
       this.orbitPitch = clamp(this.orbitPitch + (e.clientY - this._py) * 0.004, -0.3, this.camMode === 'cabin' ? 0.42 : 0.9);
       this._px = e.clientX; this._py = e.clientY; this._lookT = 0;
@@ -620,8 +630,8 @@ export const HUD_CSS = `
 .pkm-bar [aria-pressed="true"]{border-color:#BBA783;background:#2a2620;color:#fff3dc}
 .pkm-bar__more{position:relative}.pkm-bar__more summary{list-style:none}.pkm-bar__more summary::-webkit-details-marker{display:none}
 .pkm-bar__more[open] summary{border-color:#BBA783}
-.pkm-bar__more.flip .pkm-bar__menu{left:auto;right:0}
-.pkm-bar__menu{position:absolute;top:calc(100% + 8px);left:0;right:auto;width:min(300px,calc(100vw - 28px));padding:10px;border-radius:18px;border:1px solid #3a3833;background:rgb(14 14 13 / .94);box-shadow:0 18px 50px #0008;display:grid;grid-template-columns:1fr 1fr;gap:6px;animation:pkm-pop .18s ease}
+.pkm-bar__more.up .pkm-bar__menu{top:auto;bottom:calc(100% + 8px)}
+.pkm-bar__menu{position:absolute;z-index:1;top:calc(100% + 8px);left:var(--pkm-menu-left,0px);width:min(300px,calc(100vw - 20px));max-height:var(--pkm-menu-height);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:10px;border-radius:18px;border:1px solid #3a3833;background:rgb(14 14 13 / .94);box-shadow:0 18px 50px #0008;display:grid;grid-template-columns:1fr 1fr;gap:6px;animation:pkm-pop .18s ease}
 .pkm-bar__menu button{justify-content:center;border-radius:12px;padding:0 10px;background:#1a1916}
 .pkm-bar__menu .wide{grid-column:1/-1}
 .pkm-bar__keys{grid-column:1/-1;margin-top:4px;padding:10px 4px 2px;border-top:1px solid #2c2a26;font-size:12px;line-height:1.95;color:#a49d92}
@@ -714,36 +724,66 @@ export function createDriveBar(container, ctrl, { exitLabel, onExit, resetLabel 
   el.className = 'pkm-bar'; el.hidden = true; el.setAttribute('aria-label', 'Driving controls');
   const option = (value, label) => `<option value="${value}">${label}</option>`;
   el.innerHTML = `<button type="button" class="pkm-bar__exit" data-act="exit">← ${exitLabel}</button>
-    <label class="pkm-bar__sel"><span>View</span><select data-cam aria-label="Camera view">${Object.entries(CAMERA_NAMES).map(([k, v]) => option(k, v)).join('')}</select></label>
-    ${places ? `<label class="pkm-bar__sel"><select data-go aria-label="Go to a place">${option('', 'Go to…')}${places.map((p) => option(p.id, p.label)).join('')}</select></label>` : ''}
-    ${sound ? '<button type="button" data-act="sound" aria-pressed="false">Sound</button>' : ''}
+    <button type="button" data-act="cockpit" aria-pressed="false">Cockpit</button>
     <details class="pkm-bar__more"><summary aria-label="More driving controls">More</summary>
       <div class="pkm-bar__menu">
         <button type="button" data-act="lights" aria-pressed="false">Headlights</button>
         <button type="button" data-act="shift" aria-pressed="false">Shift to reverse</button>
         <button type="button" class="wide" data-act="reset">${resetLabel}</button>
         <div class="pkm-bar__keys">${KEYS_HTML}</div>
-      </div></details>`;
+      </div></details>
+    <label class="pkm-bar__sel"><span>View</span><select data-cam aria-label="Camera view">${Object.entries(CAMERA_NAMES).map(([k, v]) => option(k, v)).join('')}</select></label>
+    ${places ? `<label class="pkm-bar__sel"><select data-go aria-label="Go to a place">${option('', 'Go to…')}${places.map((p) => option(p.id, p.label)).join('')}</select></label>` : ''}
+    ${sound ? '<button type="button" data-act="sound" aria-pressed="false">Sound</button>' : ''}`;
   container.appendChild(el);
-  const $ = (q) => el.querySelector(q), more = $('.pkm-bar__more');
+  const $ = (q) => el.querySelector(q), more = $('.pkm-bar__more'), camera = $('[data-cam]');
+  let exteriorView = 'chase', pointerCamera = false;
   const back = () => ctrl.dom.focus({ preventScroll: true });
+  const setCamera = (view) => { ctrl.cycleCamera(view); sync(); };
   const actions = {
     exit: () => onExit?.(),
+    cockpit: () => { setCamera(ctrl.camMode === 'cabin' ? exteriorView : 'cabin'); more.open = false; back(); },
     sound: () => { sound.toggle(); sync(); },
     lights: () => ctrl.toggle('head'),
     shift: () => { ctrl.shiftDirection(); more.open = false; back(); },
     reset: () => { (onReset ?? (() => ctrl.recover()))(); more.open = false; back(); },
   };
   el.addEventListener('click', (e) => { const b = e.target.closest('[data-act]'); if (b) actions[b.dataset.act](); });
-  $('[data-cam]').addEventListener('change', (e) => { ctrl.cycleCamera(e.target.value); back(); });
+  // Native selects can emit change on every arrow key. Keep keyboard and
+  // assistive-tool users on the select, rather than sending their next key to the car.
+  camera.addEventListener('pointerdown', () => { pointerCamera = true; });
+  camera.addEventListener('keydown', () => { pointerCamera = false; });
+  camera.addEventListener('blur', () => { pointerCamera = false; });
+  camera.addEventListener('change', () => {
+    setCamera(camera.value);
+    if (pointerCamera) back();
+  });
   $('[data-go]')?.addEventListener('change', (e) => { const id = e.target.value; e.target.value = ''; if (id) { onPlace(id); back(); } });
   addEventListener('pointerdown', (e) => { if (more.open && !more.contains(e.target)) more.open = false; });
-  // Open the menu towards whichever side of the screen has room.
-  more.addEventListener('toggle', () => { if (more.open) more.classList.toggle('flip', more.getBoundingClientRect().left + 300 > innerWidth - 10); });
+  // Neither side of the trigger may be wide enough. Clamp to the actual
+  // window and scroll within the menu when the screen is short.
+  function placeMore() {
+    if (!more.open) return;
+    const anchor = more.getBoundingClientRect();
+    const margin = 10, gap = 8, menuWidth = Math.min(300, innerWidth - margin * 2);
+    const left = Math.max(margin, Math.min(anchor.left, innerWidth - margin - menuWidth));
+    const below = innerHeight - anchor.bottom - margin - gap, above = anchor.top - margin - gap;
+    const up = below < Math.min(220, above);
+    more.classList.toggle('up', up);
+    more.style.setProperty('--pkm-menu-left', (left - anchor.left) + 'px');
+    more.style.setProperty('--pkm-menu-height', Math.max(0, up ? above : below) + 'px');
+  }
+  more.addEventListener('toggle', placeMore);
+  more.addEventListener('focusout', event => {
+    if (event.relatedTarget && !more.contains(event.relatedTarget)) more.open = false;
+  });
+  addEventListener('resize', placeMore);
   el.addEventListener('keydown', (e) => { if (e.key === 'Escape' && more.open) { e.stopPropagation(); more.open = false; $('summary').focus(); } });
   function sync() {
     const s = ctrl.vehicle.state, rev = !!ctrl.dyn.reverse;
-    $('[data-cam]').value = ctrl.camMode;
+    camera.value = ctrl.camMode;
+    if (ctrl.camMode !== 'cabin') exteriorView = ctrl.camMode;
+    $('[data-act="cockpit"]').setAttribute('aria-pressed', ctrl.camMode === 'cabin');
     $('[data-act="lights"]').setAttribute('aria-pressed', !!s.head);
     const shift = $('[data-act="shift"]'); shift.textContent = rev ? 'Shift to drive' : 'Shift to reverse'; shift.setAttribute('aria-pressed', rev);
     if (sound) { const b = $('[data-act="sound"]'); b.textContent = sound.muted() ? 'Sound off' : 'Sound on'; b.setAttribute('aria-pressed', !sound.muted()); }

@@ -15,9 +15,19 @@
 <link rel="icon" href="/favicon.ico">
 <link rel="preload" href="/assets/fonts/inter-drive-wght.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" as="image" href="/assets/posters/drive-studio-1600.webp?v=3" imagesrcset="/assets/posters/drive-studio-900.webp?v=3 900w, /assets/posters/drive-studio-1600.webp?v=3 1600w" imagesizes="100vw" fetchpriority="high">
-<link rel="modulepreload" href="/assets/scene-shell.js?v=23">
+<link rel="modulepreload" href="/assets/scene-shell.js?v=24">
 <link rel="modulepreload" href="/l200/src/engine-choice.js?v=2">
-<link rel="stylesheet" href="/assets/scene-shell.css?v=20">
+<style>
+/* The still and recovery links must work even if the shared CSS never arrives. */
+.scene-preview{position:fixed;inset:0;z-index:2;width:100%;height:100%;object-fit:cover;background:#171511}
+.scene-intro{position:fixed;inset:0;z-index:5;box-sizing:border-box;display:grid;align-items:end;overflow:auto;padding:clamp(16px,4vw,56px);background:linear-gradient(0deg,#0f0e0c 0%,#0f0e0cee 15%,#0f0e0c20 62%,transparent);color:#f5efe4}
+.scene-intro__body{max-width:32rem}
+.scene-intro a{color:inherit}
+.scene-intro__actions{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
+.scene-intro__actions :is(a,button){display:inline-grid;align-items:center;min-height:44px}
+body[data-scene-state="ready"] :is(.scene-preview,.scene-intro){opacity:0;pointer-events:none}
+</style>
+<link rel="stylesheet" href="/assets/scene-shell.css?v=21">
 <style>
 @font-face{font-family:"Inter";src:url("/assets/fonts/inter-drive-wght.woff2") format("woff2");font-weight:100 900;font-display:swap}
 :root{--bg:#080808;--surface:#111;--raised:#161616;--line:#232323;--line-strong:#383838;--text:#F2F0EA;--muted:#B3ACA1;--quiet:#9A948B;--accent:#BBA783;--accent-soft:rgb(187 167 131 / .14);--leaf:#93AE7C;--focus:#D2C5AD;--radius:22px;--radius-sm:14px;--ease:cubic-bezier(.23,1,.32,1);color-scheme:dark}
@@ -178,6 +188,7 @@ body:not([data-mode="drive"]) .pkm-touch{display:none!important}
       <a href="/assets/posters/regent-1600.webp?v=2">View the Regent still</a>
     </noscript>
     <div class="scene-intro__actions">
+      <button data-scene-open type="button" hidden>Open 3D</button>
       <a data-scene-retry href="/l200/" hidden>Try 3D again</a>
       <a href="/accra3d/">Explore Accra</a>
       <a href="/#lab">Back to portfolio</a>
@@ -271,7 +282,7 @@ body:not([data-mode="drive"]) .pkm-touch{display:none!important}
     status.textContent = '3D is taking longer than expected. You can wait or try again.';
     retry.hidden = false;
   }, 15000);
-  import('/assets/scene-shell.js?v=23').catch(() => {
+  import('/assets/scene-shell.js?v=24').catch(() => {
     if (!document.body.dataset.sceneState) {
       document.body.dataset.sceneState = 'failed';
       status.textContent = 'The 3D view couldn’t load. Check your connection and try again.';

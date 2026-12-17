@@ -18,8 +18,24 @@
 <title>Liberation Road — Jubilee House to the Accra Ghana Temple</title>
 <link rel="preload" href="/assets/fonts/inter-drive-wght.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" as="image" type="image/avif" imagesrcset="/assets/posters/accra-900.avif 900w, /assets/posters/accra-1600.avif 1600w" imagesizes="100vw" fetchpriority="high">
-<link rel="modulepreload" href="/assets/scene-shell.js?v=23">
-<link rel="stylesheet" href="/assets/scene-shell.css?v=20">
+<link rel="modulepreload" href="/assets/scene-shell.js?v=24">
+<style>
+/* The still and recovery links must work even if the shared CSS never arrives. */
+.scene-preview{position:fixed;inset:0;z-index:2;width:100%;height:100%;object-fit:cover;background:#171511}
+.scene-intro{position:fixed;inset:0;z-index:5;box-sizing:border-box;display:grid;align-items:end;overflow:auto;padding:clamp(16px,4vw,56px);background:linear-gradient(0deg,#0f0e0c 0%,#0f0e0cee 15%,#0f0e0c20 62%,transparent);color:#f5efe4}
+.scene-intro__body{max-width:32rem}
+/* A longer route can rise above the shaded part of the still. */
+.scene-intro:has(details[open]) .scene-intro__body{position:relative;isolation:isolate}
+.scene-intro:has(details[open]) .scene-intro__body::before{
+  content:"";position:absolute;inset:-10px;z-index:-1;pointer-events:none;
+  border-radius:16px;background:rgb(16 14 11 / .84)
+}
+.scene-intro a{color:inherit}
+.scene-intro__actions{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
+.scene-intro__actions :is(a,button){display:inline-grid;align-items:center;min-height:44px}
+body[data-scene-state="ready"] :is(.scene-preview,.scene-intro){opacity:0;pointer-events:none}
+</style>
+<link rel="stylesheet" href="/assets/scene-shell.css?v=21">
 <style>@font-face{font-family:"Inter";src:url("/assets/fonts/inter-drive-wght.woff2") format("woff2");font-weight:100 900;font-display:swap}</style>
 <style>
   :root {
@@ -137,7 +153,7 @@
   #hint { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); padding: 10px 16px; font-size: 13px; color: #efe6d6; pointer-events: none; transition: opacity 0.8s; }
 
   :focus-visible { outline: 2px solid #ffe2a0; outline-offset: 3px; }
-  #stage canvas:focus-visible { outline-offset: -4px; }
+  #stage canvas:focus-visible { outline: 2px solid #ffe2a0; outline-offset: -4px; }
   #sceneSettings { position: fixed; top: max(18px, env(safe-area-inset-top)); right: 18px; z-index: 11; }
   #sceneSettings summary, #views summary { list-style: none; cursor: pointer; }
   #sceneSettings summary::-webkit-details-marker, #views summary::-webkit-details-marker { display: none; }
@@ -172,7 +188,9 @@
   body.driving #mini { pointer-events: none; }
   /* Driving keeps the road clear: one control bar, the speed readout and the plan. */
   body { --pkm-bar-top: max(18px, env(safe-area-inset-top)); }
-  body.driving #title { display: none; }
+  body.driving #title, body.driving #weather, body.driving #weatherLabel { display: none; }
+  .pkm-bar__menu .drive-weather { justify-content: space-between; }
+  .pkm-bar__menu .drive-weather select { min-width: 0; }
   body[data-drive-camera="cabin"] #mini { display: none !important; }
   @media (max-width: 900px) {
     .glass { backdrop-filter: none; -webkit-backdrop-filter: none; background: #171510e6; }
@@ -202,12 +220,36 @@
   }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
   @media (max-height: 500px) and (orientation: landscape) { #info { max-width: 330px; } }
-  @media (max-height: 360px) and (orientation: landscape) {
-    #drivePick { max-height: calc(100dvh - 20px); padding: 12px 16px; overflow: auto; }
+  @media (max-height: 440px), (max-width: 400px) {
+    #drivePick[open] {
+      --pick-safe: max(12px, env(safe-area-inset-top), env(safe-area-inset-bottom));
+      max-height: calc(100dvh - var(--pick-safe) - var(--pick-safe));
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr) auto;
+      padding: 12px 16px;
+    }
+    #drivePick .pick-heading { padding-right: 36px; }
     #drivePick h2 { margin: 2px 0 4px; }
-    #drivePick p { margin-bottom: 6px; }
-    #drivePick .cars button { padding: 8px 12px; }
-    #drivePick .sw { margin: 6px 0; }
+    #drivePick .pick-options {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow-y: auto;
+      overscroll-behavior-y: contain;
+      scroll-padding-block: 5px;
+      padding: 5px 5px 8px;
+    }
+    #drivePick .pick-options > * { flex: none; }
+    #drivePick .pick-options p { order: 1; margin: 6px 0 0; }
+    #drivePick .cars { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #drivePick .cars button { min-width: 0; white-space: normal; padding: 8px 12px; }
+    #drivePick .sw { margin: 8px 0 2px; }
+    #drivePick .row { display: grid; grid-template-columns: minmax(0, max-content) minmax(4rem, 1fr); padding-top: 8px; border-top: 1px solid var(--line); }
+    #drivePick .go { white-space: normal; }
+    #drivePick .row a { display: inline-grid; justify-self: end; align-items: center; min-height: 44px; text-align: right; }
+  }
+  @media (max-height: 285px), (max-width: 340px) and (max-height: 440px) {
+    #drivePick .pick-heading .k { display: none; }
   }
 </style>
 </head>
@@ -244,6 +286,7 @@
       <p>This reconstruction uses approximate roads and buildings.</p>
     </details>
     <div class="scene-intro__actions">
+      <button data-scene-open type="button" hidden>Open 3D</button>
       <a data-scene-retry href="/accra3d/" hidden>Try 3D again</a>
       <a href="/l200/">Drive Studio</a>
       <a href="/#lab">Back to portfolio</a>
@@ -271,7 +314,7 @@
     <button data-elev="-3.2">Dusk</button>
   </div>
   <input type="range" id="sunSlider" min="-4" max="70" step="0.5" value="9" aria-label="Sun elevation">
-  <div class="label"><span>Weather</span></div>
+  <div class="label" id="weatherLabel"><span>Weather</span></div>
   <div class="seg" id="weather">
     <button data-weather="dry" class="on" aria-pressed="true">Dry</button>
     <button data-weather="wet" aria-pressed="false">After rain</button>
@@ -315,22 +358,28 @@
 </div>
 
 <section id="caption" aria-label="Tour chapter">
-  <div class="t" id="capT"></div><div class="s" id="capS"></div>
+  <div role="status" aria-live="polite" aria-atomic="true">
+    <div class="t" id="capT"></div><div class="s" id="capS"></div>
+  </div>
   <div class="tour-track"><input id="tourSeek" type="range" min="0" max="1000" value="0" aria-label="Tour progress"><span id="tourChapter"></span></div>
   <div id="tourNav"><button id="prevChapter">Previous</button><button id="nextChapter">Next</button><button id="exitTour">End tour</button></div>
 </section>
 <div id="hint" class="glass">Drag to orbit · right-drag to pan · scroll to zoom</div>
 
 <dialog id="drivePick" aria-labelledby="pickTitle">
-  <button class="x" id="pickX" aria-label="Close">×</button>
-  <div class="k">PKM Motors · Drive Accra</div>
-  <h2 id="pickTitle">Pick your vehicle</h2>
-  <p>Drive Liberation Road yourself. The Jubilee House gates open as you arrive, and the temple gate is on the west side.</p>
-  <div class="cars">
-    <button data-pick="volta"><strong>Volta</strong><span>Double-cab diesel pickup</span></button>
-    <button data-pick="regent"><strong>Regent</strong><span>Luxury V8 SUV</span></button>
+  <div class="pick-heading">
+    <button class="x" id="pickX" aria-label="Close">×</button>
+    <div class="k">PKM Motors · Drive Accra</div>
+    <h2 id="pickTitle">Pick your vehicle</h2>
   </div>
-  <div class="sw" id="pickPaint"></div>
+  <div class="pick-options">
+    <p>Drive Liberation Road yourself. The Jubilee House gates open as you arrive, and the temple gate is on the west side.</p>
+    <div class="cars">
+      <button data-pick="volta"><strong>Volta</strong><span>Double-cab diesel pickup</span></button>
+      <button data-pick="regent"><strong>Regent</strong><span>Luxury V8 SUV</span></button>
+    </div>
+    <div class="sw" id="pickPaint"></div>
+  </div>
   <div class="row"><button class="go" id="pickGo">Start driving</button><a href="/l200/">Drive Studio ↗</a></div>
 </dialog>
 <p id="driveStatus" role="status"></p>
@@ -351,7 +400,7 @@
     status.textContent = '3D is taking longer than expected. You can wait or try again.';
     retry.hidden = false;
   }, 15000);
-  import('/assets/scene-shell.js?v=23').catch(() => {
+  import('/assets/scene-shell.js?v=24').catch(() => {
     if (!document.body.dataset.sceneState) {
       document.body.dataset.sceneState = 'failed';
       status.textContent = 'The 3D view couldn’t load. Check your connection and try again.';

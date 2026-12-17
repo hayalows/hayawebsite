@@ -31,15 +31,16 @@
 .scene-intro li + li { margin-top: .35rem; }
 .scene-intro a { color: inherit; }
 .scene-intro__actions { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
-.scene-intro__actions a { display: inline-grid; align-items: center; min-height: 44px; }
-.scene-intro__actions [data-scene-retry] { background: #e8d3aa; color: #201910; border-radius: 8px; padding: 0 14px; text-decoration: none; font-weight: 650; }
+.scene-intro__actions :is(a, button) { display: inline-grid; align-items: center; min-height: 44px; }
+.scene-intro__actions :is([data-scene-retry], [data-scene-open]) { background: #e8d3aa; color: #201910; border-radius: 8px; padding: 0 14px; text-decoration: none; font-weight: 650; }
+.scene-intro__actions [data-scene-open] { border: 0; font: inherit; font-weight: 650; cursor: pointer; }
 body:not([data-scene-state="ready"]) :is(.pkm-hud, .pkm-touch, .pkm-veil) { display: none !important; }
 
 /* Loading: slow push-in on the poster, a quiet progress line, then a cross-fade into the live 3D */
 .scene-preview, .scene-intro { transition: opacity .7s cubic-bezier(.23,1,.32,1); }
 body[data-scene-state="ready"] .scene-preview, body[data-scene-state="ready"] .scene-intro { opacity: 0; pointer-events: none; }
 @media (prefers-reduced-motion: no-preference) {
-  body:not([data-scene-state]) .scene-preview { animation: scene-push 14s cubic-bezier(.23,1,.32,1) both; }
+  body:is(:not([data-scene-state]), [data-scene-state="awaiting"]) .scene-preview { animation: scene-push 14s cubic-bezier(.23,1,.32,1) both; }
   @keyframes scene-push { from { transform: scale(1.06); } to { transform: scale(1); } }
 }
 .scene-intro [role="status"] { position: relative; padding-bottom: 10px; }
