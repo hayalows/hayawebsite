@@ -150,7 +150,7 @@ async function start() {
       preload('/l200/pkm-drive.js?v=19');
       preload('/accra3d/drive-mode.js?v=20');
     }
-    const { startAccra } = await import('/accra3d/city.min.js?v=20');
+    const { startAccra } = await import('/accra3d/city.min.js?v=21');
     if (shell.running && !gl.isContextLost()) await startAccra(shell);
     else shell.fail('The 3D view lost its graphics connection.');
   }

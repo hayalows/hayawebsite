@@ -1,3 +1,4 @@
+import { textureRows } from './texture-rows.js';
 import { pack, resolutionBudget } from '../assets/scene-core.js';
 import { installLook } from '../assets/lookdev.js';
 import { createRain } from '../assets/weather.js';
@@ -100,16 +101,7 @@ const NOISE = (function () {
     const u = s(xf), v = s(yf);
     return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
   }
-  // tileable fBm: x,y in [0,1)
-  function fbm(x, y, freq, oct, period) {
-    let sum = 0, amp = 0.5, f = freq, norm = 0;
-    for (let o = 0; o < oct; o++) {
-      sum += amp * v2(x * f, y * f, Math.round(f));
-      norm += amp; amp *= 0.5; f *= 2;
-    }
-    return sum / norm;
-  }
-  return { v2, fbm };
+  return { v2, gradient: h };
 })();
 
 /* ---------- Canvas texture factory ---------- */
@@ -122,13 +114,18 @@ function texFromCanvas(c, { srgb = true, repeat = null, aniso = true } = {}) {
   if (repeat) t.repeat.set(repeat[0], repeat[1]);
   return t;
 }
-/** Paint every pixel with fn(u,v) → [r,g,b] (0-255). */
-function paintPixels(c, fn) {
+// Generate each noise band once per scanline, then paint pixels in their
+// original row-major order. The callback still consumes exactly the same RNG.
+function paintPixels(c, fields, fn) {
   const g = c.getContext('2d'), w = c.width, h = c.height;
   const img = g.createImageData(w, h), d = img.data;
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const p = fn(x / w, y / h, x, y), i = (y * w + x) * 4;
-    d[i] = p[0]; d[i + 1] = p[1]; d[i + 2] = p[2]; d[i + 3] = p[3] === undefined ? 255 : p[3];
+  const [base, extra, third] = fields.map(args => textureRows(NOISE.gradient, w, h, ...args));
+  for (let y = 0; y < h; y++) {
+    const band = base(y), detail = extra?.(y), accent = third?.(y), v = y / h;
+    for (let x = 0; x < w; x++) {
+      const p = fn(band[x], x / w, v, x, detail?.[x], accent?.[x]), i = (y * w + x) * 4;
+      d[i] = p[0]; d[i + 1] = p[1]; d[i + 2] = p[2]; d[i + 3] = 255;
+    }
   }
   g.putImageData(img, 0, 0);
 }
@@ -256,8 +253,7 @@ async function buildTextures() {
   {
     const size = IS_MOBILE ? 256 : 512, c = makeCanvas(size, size);
     const g1 = hexRGB(0x7f7d4a), g2 = hexRGB(0x9d9564), soil = hexRGB(0x9a6444);
-    paintPixels(c, (u, v) => {
-      const n = NOISE.fbm(u, v, 4, 5), d = NOISE.fbm(u + 0.3, v + 0.7, 16, 3), s = NOISE.fbm(u, v, 3, 4);
+    paintPixels(c, [[4, 5], [16, 3, { offsetX: 0.3, offsetY: 0.7 }], [3, 4]], (n, u, v, x, d, s) => {
       let p = mixRGB(g1, g2, n);
       p = mixRGB(p, soil, clamp((s - 0.5) * 3.2, 0, 0.8));
       const k = 0.82 + d * 0.32 + (rand() - 0.5) * 0.12;
@@ -265,7 +261,7 @@ async function buildTextures() {
     });
     TEX.ground = texFromCanvas(c);
     const m = makeCanvas(256, 256);
-    paintPixels(m, (u, v) => { const n = NOISE.fbm(u, v, 3, 5) * 255; return [n, n, n]; });
+    paintPixels(m, [[3, 5]], value => { const n = value * 255; return [n, n, n]; });
     TEX.macro = texFromCanvas(m, { srgb: false });
     sky.material.uniforms.cloudMap.value = TEX.macro;
   }
@@ -274,8 +270,8 @@ async function buildTextures() {
   {
     const size = IS_MOBILE ? 256 : 512, c = makeCanvas(size, size);
     const a = hexRGB(0x56782f), b = hexRGB(0x738c3d);
-    paintPixels(c, (u, v, x) => {
-      const n = NOISE.fbm(u, v, 8, 4), fine = rand();
+    paintPixels(c, [[8, 4]], (n, u) => {
+      const fine = rand();
       const stripe = Math.floor(u * 4) % 2 ? 0.975 : 1.025;
       let p = mixRGB(a, b, n * 0.8 + fine * 0.25);
       const k = stripe * (0.9 + fine * 0.18);
@@ -288,8 +284,7 @@ async function buildTextures() {
   {
     const c = makeCanvas(256, 256);
     const a = hexRGB(0xa0603a), b = hexRGB(0x7b5a3a), gr = hexRGB(0x7f8640);
-    paintPixels(c, (u, v) => {
-      const n = NOISE.fbm(u, v, 6, 4), gg = NOISE.fbm(u + 0.5, v, 5, 3);
+    paintPixels(c, [[6, 4], [5, 3, { offsetX: 0.5 }]], (n, u, v, x, gg) => {
       let p = mixRGB(a, b, n);
       p = mixRGB(p, gr, clamp((gg - 0.5) * 3, 0, 0.8));
       const k = 0.85 + rand() * 0.25;
@@ -298,13 +293,14 @@ async function buildTextures() {
     TEX.laterite = texFromCanvas(c);
   }
   // Asphalt base noise
-  const asphaltPixel = (u, v, base = 0x3b3c3e) => {
-    const b = hexRGB(base), n = NOISE.fbm(u, v, 12, 3), k = 0.82 + n * 0.25 + (rand() - 0.5) * 0.22;
+  const asphalt = hexRGB(0x3b3c3e), road = hexRGB(0x3a3b3d);
+  const asphaltPixel = (n, b) => {
+    const k = 0.82 + n * 0.25 + (rand() - 0.5) * 0.22;
     return [b[0] * k, b[1] * k, b[2] * k];
   };
   {
     const size = IS_MOBILE ? 256 : 512, c = makeCanvas(size, size);
-    paintPixels(c, (u, v) => asphaltPixel(u, v));
+    paintPixels(c, [[12, 3]], n => asphaltPixel(n, asphalt));
     TEX.asphalt = texFromCanvas(c);
   }
   await allowInput();
@@ -318,8 +314,8 @@ async function buildTextures() {
       const tyre = Math.abs(Math.abs((u % 0.5) - 0.25) - 0.108);
       return [1 - 0.21 * Math.exp(-Math.pow(tyre / 0.043, 2)), edge * edge];
     });
-    paintPixels(c, (u, v, x) => {
-      const p = asphaltPixel(u, v, 0x3a3b3d);
+    paintPixels(c, [[12, 3]], (n, u, v, x) => {
+      const p = asphaltPixel(n, road);
       // Keep the paint's antialiased edge samples stable: chipped paint below
       // consumes a seeded draw per bright sample, before the city is generated.
       if (x === 14 || x === 241 || x === 125 || x === 130) {
@@ -359,7 +355,7 @@ async function buildTextures() {
   // Concrete interlocking pavers (sidewalks): 2 m tile
   {
     const c = makeCanvas(256, 256), g = c.getContext('2d');
-    paintPixels(c, (u, v) => { const n = NOISE.fbm(u, v, 8, 3); const k = 0.85 + n * 0.2 + (rand() - 0.5) * 0.1; return [150 * k, 146 * k, 140 * k]; });
+    paintPixels(c, [[8, 3]], n => { const k = 0.85 + n * 0.2 + (rand() - 0.5) * 0.1; return [150 * k, 146 * k, 140 * k]; });
     const s = 256 / 10; // 0.2 m pavers
     for (let y = 0; y < 10; y++) for (let x = 0; x < 10; x++) {
       const off = (y % 2) * s / 2;
@@ -390,7 +386,7 @@ async function buildTextures() {
   // Honed stone slabs for plazas: 3 m tile, 1.5 m slabs
   {
     const c = makeCanvas(512, 512), g = c.getContext('2d');
-    paintPixels(c, (u, v) => { const n = NOISE.fbm(u, v, 10, 4); const k = 0.9 + n * 0.14 + (rand() - 0.5) * 0.05; return [214 * k, 202 * k, 182 * k]; });
+    paintPixels(c, [[10, 4]], n => { const k = 0.9 + n * 0.14 + (rand() - 0.5) * 0.05; return [214 * k, 202 * k, 182 * k]; });
     for (let y = 0; y < 2; y++) for (let x = 0; x < 2; x++) {
       g.fillStyle = `rgba(${rand() < 0.5 ? '255,250,240' : '120,100,80'},${(rand() * 0.07).toFixed(3)})`;
       g.fillRect(x * 256, y * 256, 256, 256);
@@ -403,8 +399,8 @@ async function buildTextures() {
   // Namibia Pearl granite cladding: pale grey with dark mica speckle; 1.2 × 0.6 m panels on a 2.4 m tile
   {
     const c = makeCanvas(512, 512), g = c.getContext('2d');
-    paintPixels(c, (u, v) => {
-      const n = NOISE.fbm(u, v, 6, 4), r = rand();
+    paintPixels(c, [[6, 4]], n => {
+      const r = rand();
       let k = 0.93 + n * 0.08;
       let p = [226 * k, 224 * k, 218 * k];
       if (r < 0.06) p = mixRGB(p, [70, 70, 74], 0.65 + rand() * 0.3);
@@ -423,8 +419,8 @@ async function buildTextures() {
   // Cream limestone cladding (Jubilee House): 2.4 m tile, larger panels
   {
     const c = makeCanvas(512, 512), g = c.getContext('2d');
-    paintPixels(c, (u, v) => {
-      const n = NOISE.fbm(u, v, 5, 4), r = rand(), k = 0.92 + n * 0.12 + (r - 0.5) * 0.05;
+    paintPixels(c, [[5, 4]], n => {
+      const r = rand(), k = 0.92 + n * 0.12 + (r - 0.5) * 0.05;
       return [236 * k, 226 * k, 204 * k];
     });
     g.strokeStyle = 'rgba(160,140,110,0.45)'; g.lineWidth = 2;
@@ -435,8 +431,8 @@ async function buildTextures() {
   // Painted render (roadside buildings / walls): neutral so it can be tinted by material colour
   {
     const c = makeCanvas(256, 256);
-    paintPixels(c, (u, v) => {
-      const n = NOISE.fbm(u, v, 6, 4), streak = NOISE.fbm(u * 0.3, v, 3, 3), k = 0.86 + n * 0.14 - Math.max(0, streak - 0.6) * 0.3 + (rand() - 0.5) * 0.05;
+    paintPixels(c, [[6, 4], [3, 3, { scaleX: 0.3 }]], (n, u, v, x, streak) => {
+      const k = 0.86 + n * 0.14 - Math.max(0, streak - 0.6) * 0.3 + (rand() - 0.5) * 0.05;
       return [240 * k, 240 * k, 240 * k];
     });
     TEX.render = texFromCanvas(c);
@@ -444,13 +440,13 @@ async function buildTextures() {
   // Flat concrete roof with stains
   {
     const c = makeCanvas(256, 256);
-    paintPixels(c, (u, v) => { const n = NOISE.fbm(u, v, 5, 5), k = 0.7 + n * 0.35 + (rand() - 0.5) * 0.08; return [150 * k, 148 * k, 142 * k]; });
+    paintPixels(c, [[5, 5]], n => { const k = 0.7 + n * 0.35 + (rand() - 0.5) * 0.08; return [150 * k, 148 * k, 142 * k]; });
     TEX.roof = texFromCanvas(c);
   }
   // Clay roof tiles (stake centre / gatehouses)
   {
     const c = makeCanvas(256, 256), g = c.getContext('2d');
-    paintPixels(c, (u, v) => { const n = NOISE.fbm(u, v, 6, 3), k = 0.8 + n * 0.3; return [92 * k, 92 * k, 96 * k]; });
+    paintPixels(c, [[6, 3]], n => { const k = 0.8 + n * 0.3; return [92 * k, 92 * k, 96 * k]; });
     for (let y = 0; y < 16; y++) { g.fillStyle = 'rgba(0,0,0,0.28)'; g.fillRect(0, y * 16 + 13, 256, 3); }
     TEX.roofTiles = texFromCanvas(c);
   }
@@ -458,12 +454,23 @@ async function buildTextures() {
   // Water normal map (tileable)
   {
     const c = makeCanvas(256, 256);
-    const hgt = (u, v) => NOISE.fbm(u, v, 8, 4);
-    paintPixels(c, (u, v) => {
-      const e = 1 / 256, h0 = hgt(u, v), hx = hgt(u + e, v), hy = hgt(u, v + e);
-      const nx = (h0 - hx) * 18, ny = (h0 - hy) * 18, nz = 1, l = Math.hypot(nx, ny, nz);
-      return [(nx / l * 0.5 + 0.5) * 255, (ny / l * 0.5 + 0.5) * 255, (nz / l * 0.5 + 0.5) * 255];
-    });
+    const heightRow = textureRows(NOISE.gradient, 256, 256, 8, 4);
+    const current = new Float64Array(256), next = heightRow(0);
+    const g = c.getContext('2d'), img = g.createImageData(256, 256);
+    for (let y = 0; y < 256; y++) {
+      current.set(next);
+      heightRow(y + 1); // Reuses the buffer bound to next.
+      for (let x = 0; x < 256; x++) {
+        const h0 = current[x], hx = current[(x + 1) % 256], hy = next[x];
+        const nx = (h0 - hx) * 18, ny = (h0 - hy) * 18, nz = 1, l = Math.hypot(nx, ny, nz);
+        const i = (y * 256 + x) * 4;
+        img.data[i] = (nx / l * 0.5 + 0.5) * 255;
+        img.data[i + 1] = (ny / l * 0.5 + 0.5) * 255;
+        img.data[i + 2] = (nz / l * 0.5 + 0.5) * 255;
+        img.data[i + 3] = 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
     TEX.waterN = texFromCanvas(c, { srgb: false });
   }
   await allowInput();
@@ -552,8 +559,8 @@ async function buildTextures() {
   // Palm trunk rings
   {
     const c = makeCanvas(64, 256);
-    paintPixels(c, (u, v) => {
-      const ring = 0.75 + 0.25 * Math.pow(Math.abs(Math.sin(v * Math.PI * 22)), 0.5), n = NOISE.fbm(u, v, 4, 3);
+    paintPixels(c, [[4, 3]], (n, u, v) => {
+      const ring = 0.75 + 0.25 * Math.pow(Math.abs(Math.sin(v * Math.PI * 22)), 0.5);
       const k = ring * (0.85 + n * 0.25);
       return [128 * k, 118 * k, 104 * k];
     });
@@ -562,8 +569,8 @@ async function buildTextures() {
   // Bark
   {
     const c = makeCanvas(128, 256);
-    paintPixels(c, (u, v) => {
-      const n = NOISE.fbm(u * 3, v * 0.6, 6, 4), k = 0.6 + n * 0.5;
+    paintPixels(c, [[6, 4, { scaleX: 3, scaleY: 0.6 }]], n => {
+      const k = 0.6 + n * 0.5;
       return [92 * k, 80 * k, 66 * k];
     });
     TEX.bark = texFromCanvas(c);
@@ -607,7 +614,7 @@ function makeFacade(o) {
   const gm = map.getContext('2d'), gr = rm.getContext('2d'), ge = em.getContext('2d');
   // wall base with subtle noise
   const wall = hexRGB(o.wall || 0xe8e0cf);
-  paintPixels(map, (u, v) => { const n = NOISE.fbm(u, v, 6, 3), k = 0.9 + n * 0.14 + (rand() - 0.5) * 0.04; return [wall[0] * k, wall[1] * k, wall[2] * k]; });
+  paintPixels(map, [[6, 3]], n => { const k = 0.9 + n * 0.14 + (rand() - 0.5) * 0.04; return [wall[0] * k, wall[1] * k, wall[2] * k]; });
   gr.fillStyle = 'rgb(0,215,0)'; gr.fillRect(0, 0, W, H);
   ge.fillStyle = '#000'; ge.fillRect(0, 0, W, H);
   const glass = o.glass || '#24313a', frame = o.frame || '#3a3631';
