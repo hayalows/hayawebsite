@@ -15,7 +15,7 @@
 <link rel="icon" href="/favicon.ico">
 <link rel="preload" href="/assets/fonts/inter-drive-wght.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" as="image" href="/assets/posters/drive-studio-1600.webp?v=3" imagesrcset="/assets/posters/drive-studio-900.webp?v=3 900w, /assets/posters/drive-studio-1600.webp?v=3 1600w" imagesizes="100vw" fetchpriority="high">
-<link rel="modulepreload" href="/assets/scene-shell.js?v=22">
+<link rel="modulepreload" href="/assets/scene-shell.js?v=23">
 <link rel="modulepreload" href="/l200/src/engine-choice.js?v=2">
 <link rel="stylesheet" href="/assets/scene-shell.css?v=20">
 <style>
@@ -255,7 +255,30 @@ body:not([data-mode="drive"]) .pkm-touch{display:none!important}
 <p class="foot showroom-only">Original vehicles designed for this study. Engine sounds are synthesised live.<br>Part of the <a href="/#lab">Lab</a> on <a href="/">pkm.hayalows.com</a> · Also try <a href="/accra3d/">Accra 3D</a></p>
 
 </div>
-<script type="module" src="/assets/scene-shell.js?v=22"></script>
+<script type="module">
+  // A failed first download cannot use the loader's own recovery screen.
+  const retry = document.querySelector('[data-scene-retry]');
+  retry.href = location.href;
+  retry.addEventListener('click', event => {
+    // A link with a fragment (e.g. #panel) otherwise never reloads.
+    if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    location.reload();
+  });
+  const status = document.querySelector('.scene-intro [role="status"]');
+  const delayed = setTimeout(() => {
+    if (document.body.dataset.sceneState) return;
+    status.textContent = '3D is taking longer than expected. You can wait or try again.';
+    retry.hidden = false;
+  }, 15000);
+  import('/assets/scene-shell.js?v=23').catch(() => {
+    if (!document.body.dataset.sceneState) {
+      document.body.dataset.sceneState = 'failed';
+      status.textContent = 'The 3D view couldn’t load. Check your connection and try again.';
+      retry.hidden = false;
+    }
+  }).finally(() => clearTimeout(delayed));
+</script>
 <script src="/analytics-tracker.js?v=3" defer></script>
 </body>
 </html>

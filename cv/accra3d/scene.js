@@ -1,4 +1,5 @@
-import { textureRows } from './texture-rows.js';
+import { cityParts } from './city-parts.js';
+import { textureRows, paintGrain } from './texture-rows.js';
 import { pack, resolutionBudget } from '../assets/scene-core.js';
 import { installLook } from '../assets/lookdev.js';
 import { createRain } from '../assets/weather.js';
@@ -127,6 +128,14 @@ function paintPixels(c, fields, fn) {
       d[i] = p[0]; d[i + 1] = p[1]; d[i + 2] = p[2]; d[i + 3] = 255;
     }
   }
+  g.putImageData(img, 0, 0);
+}
+// Pavements and building walls need only one random draw and one noise
+// band per pixel. Keep their hot loop free of callback dispatch and RGB arrays.
+function grain(c, field, rgb, base, gain, jitter) {
+  const g = c.getContext('2d'), w = c.width, h = c.height;
+  const img = g.createImageData(w, h);
+  paintGrain(img.data, w, h, textureRows(NOISE.gradient, w, h, ...field), rand, rgb, base, gain, jitter);
   g.putImageData(img, 0, 0);
 }
 function hexRGB(hex) { return [(hex >> 16) & 255, (hex >> 8) & 255, hex & 255]; }
@@ -300,7 +309,7 @@ async function buildTextures() {
   };
   {
     const size = IS_MOBILE ? 256 : 512, c = makeCanvas(size, size);
-    paintPixels(c, [[12, 3]], n => asphaltPixel(n, asphalt));
+    grain(c, [12, 3], asphalt, 0.82, 0.25, 0.22);
     TEX.asphalt = texFromCanvas(c);
   }
   await allowInput();
@@ -355,7 +364,7 @@ async function buildTextures() {
   // Concrete interlocking pavers (sidewalks): 2 m tile
   {
     const c = makeCanvas(256, 256), g = c.getContext('2d');
-    paintPixels(c, [[8, 3]], n => { const k = 0.85 + n * 0.2 + (rand() - 0.5) * 0.1; return [150 * k, 146 * k, 140 * k]; });
+    grain(c, [8, 3], [150, 146, 140], 0.85, 0.2, 0.1);
     const s = 256 / 10; // 0.2 m pavers
     for (let y = 0; y < 10; y++) for (let x = 0; x < 10; x++) {
       const off = (y % 2) * s / 2;
@@ -386,7 +395,7 @@ async function buildTextures() {
   // Honed stone slabs for plazas: 3 m tile, 1.5 m slabs
   {
     const c = makeCanvas(512, 512), g = c.getContext('2d');
-    paintPixels(c, [[10, 4]], n => { const k = 0.9 + n * 0.14 + (rand() - 0.5) * 0.05; return [214 * k, 202 * k, 182 * k]; });
+    grain(c, [10, 4], [214, 202, 182], 0.9, 0.14, 0.05);
     for (let y = 0; y < 2; y++) for (let x = 0; x < 2; x++) {
       g.fillStyle = `rgba(${rand() < 0.5 ? '255,250,240' : '120,100,80'},${(rand() * 0.07).toFixed(3)})`;
       g.fillRect(x * 256, y * 256, 256, 256);
@@ -419,10 +428,7 @@ async function buildTextures() {
   // Cream limestone cladding (Jubilee House): 2.4 m tile, larger panels
   {
     const c = makeCanvas(512, 512), g = c.getContext('2d');
-    paintPixels(c, [[5, 4]], n => {
-      const r = rand(), k = 0.92 + n * 0.12 + (r - 0.5) * 0.05;
-      return [236 * k, 226 * k, 204 * k];
-    });
+    grain(c, [5, 4], [236, 226, 204], 0.92, 0.12, 0.05);
     g.strokeStyle = 'rgba(160,140,110,0.45)'; g.lineWidth = 2;
     for (let i = 0; i <= 2; i++) { g.beginPath(); g.moveTo(0, i * 256); g.lineTo(512, i * 256); g.stroke(); g.beginPath(); g.moveTo(i * 256, 0); g.lineTo(i * 256, 512); g.stroke(); }
     TEX.cream = texFromCanvas(c);
@@ -440,7 +446,7 @@ async function buildTextures() {
   // Flat concrete roof with stains
   {
     const c = makeCanvas(256, 256);
-    paintPixels(c, [[5, 5]], n => { const k = 0.7 + n * 0.35 + (rand() - 0.5) * 0.08; return [150 * k, 148 * k, 142 * k]; });
+    grain(c, [5, 5], [150, 148, 142], 0.7, 0.35, 0.08);
     TEX.roof = texFromCanvas(c);
   }
   // Clay roof tiles (stake centre / gatehouses)
@@ -614,7 +620,7 @@ function makeFacade(o) {
   const gm = map.getContext('2d'), gr = rm.getContext('2d'), ge = em.getContext('2d');
   // wall base with subtle noise
   const wall = hexRGB(o.wall || 0xe8e0cf);
-  paintPixels(map, [[6, 3]], n => { const k = 0.9 + n * 0.14 + (rand() - 0.5) * 0.04; return [wall[0] * k, wall[1] * k, wall[2] * k]; });
+  grain(map, [6, 3], wall, 0.9, 0.14, 0.04);
   gr.fillStyle = 'rgb(0,215,0)'; gr.fillRect(0, 0, W, H);
   ge.fillStyle = '#000'; ge.fillRect(0, 0, W, H);
   const glass = o.glass || '#24313a', frame = o.frame || '#3a3631';
@@ -2417,17 +2423,18 @@ BUILD.push(['Growing the city around it', function buildCity() {
   const tankGeo = merge([cyl(0.62, 0.62, 1.7, 14), cyl(0.18, 0.18, 0.18, 10, 0, 1.7, 0)]);
   const acGeo = box(0.9, 0.6, 0.35);
 
+  const parts = cityParts(THREE);
   /** One building with roof furniture. (cx,cz) centre, rotation ry, footprint w×d, height h. */
   const building = (cx, cz, ry, w, d, h, v, pitched) => {
-    const g = box(w, h, d); g.rotateY(ry); g.translate(cx, 0, cz);
+    const g = parts.box(w, h, d); g.rotateY(ry); g.translate(cx, 0, cz);
     batches[v].push(worldUV(g, 1));
     DRIVE_COLLIDERS.push({ x: cx, z: cz, hx: w / 2, hz: d / 2, rot: -ry });
     if (pitched) {
-      const r = new THREE.ConeGeometry(1, 1, 4, 1); r.rotateY(Math.PI / 4); r.scale(w * 0.78, 2.4, d * 0.78); r.rotateY(ry); r.translate(cx, h + 1.2, cz);
+      const r = parts.roof(); r.scale(w * 0.78, 2.4, d * 0.78); r.rotateY(ry); r.translate(cx, h + 1.2, cz);
       metalRoofs.push(tint(worldUV(r, 3), pick(ROOF_COLS)));
     } else {
-      const p = box(w + 0.3, 0.9, d + 0.3); p.rotateY(ry); p.translate(cx, h, cz); parapets.push(worldUV(p, 4));
-      const rf = box(w - 0.3, 0.05, d - 0.3); rf.rotateY(ry); rf.translate(cx, h + 0.3, cz); roofs.push(worldUV(rf, 8));
+      const p = parts.box(w + 0.3, 0.9, d + 0.3); p.rotateY(ry); p.translate(cx, h, cz); parapets.push(worldUV(p, 4));
+      const rf = parts.box(w - 0.3, 0.05, d - 0.3); rf.rotateY(ry); rf.translate(cx, h + 0.3, cz); roofs.push(worldUV(rf, 8));
       const cos = Math.cos(ry), sin = Math.sin(ry);
       const local = (lx, lz) => new THREE.Vector3(cx + lx * cos + lz * sin, 0, cz - lx * sin + lz * cos);
       const nt = Math.hypot(cx, cz) < 580 ? 1 + Math.floor(rand() * 3) : 0;
@@ -3004,6 +3011,8 @@ function seekTour(progress, duration) {
   };
 }
 function startTour() {
+  // Keep recovery notices clear of the tour controls.
+  $('driveStatus').textContent = '';
   if (!TOUR_DATA) TOUR_DATA = buildTour();
   $('views').open = false;
   flight = null;
@@ -3419,9 +3428,20 @@ const detailReady = (async () => {
 detailReady.catch(() => { $('driveStatus').textContent = 'Some city details couldn’t load.'; });
 
 const params = new URLSearchParams(location.search);
-let loadingDrive;
+const directDrive = ['volta', 'regent'].includes(params.get('drive'));
+let loadingDrive, reloadDrive = false;
 async function openDrive(auto = false) {
   if (!shell.running || loadingDrive) return;
+  // Failed imports (including nested vehicle code) stick for the lifetime
+  // of this document. Reload only on a deliberate retry, never on failure.
+  if (reloadDrive) {
+    const url = new URL(location.href);
+    if (!directDrive) url.searchParams.set('pick', '1');
+    if (weatherSelected) url.searchParams.set('weather', WEATHER.mode);
+    if (url.href === location.href) location.reload();
+    else location.replace(url);
+    return;
+  }
   const button = $('takeWheel');
   button.disabled = true;
   button.textContent = 'Opening…';
@@ -3436,13 +3456,20 @@ async function openDrive(auto = false) {
     });
     await driveMode.open(auto);
   } catch {
-    $('driveStatus').textContent = 'Drive mode couldn’t load. You can still take the tour.';
+    if (!shell.running) return;
+    reloadDrive = true;
+    const status = $('driveStatus');
+    const message = 'Drive couldn’t load. Reload to try again, or take the tour.';
+    if (!tour) status.textContent = message;
+    setTimeout(() => { if (status.textContent === message) status.textContent = ''; }, 8000);
+    button.setAttribute('aria-label', 'Reload to retry Drive');
   } finally {
     loadingDrive = false;
     button.disabled = false;
-    button.textContent = 'Drive';
+    button.textContent = reloadDrive ? 'Reload' : 'Drive';
+    if (reloadDrive && !auto && document.activeElement === document.body) button.focus({ preventScroll: true });
   }
 }
 $('takeWheel').addEventListener('click', () => { void openDrive(); });
-if (['volta', 'regent'].includes(params.get('drive'))) void openDrive(true);
+if (directDrive || params.get('pick') === '1') void openDrive(directDrive);
 }

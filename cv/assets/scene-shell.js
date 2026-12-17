@@ -140,7 +140,7 @@ async function start() {
     if (engine === 'legacy' && window.DecompressionStream && (params.get('mood') || 'studio') === 'studio' && params.get('mode') !== 'drive') {
       preload('/l200/studio-probe-v4.bin', true);
     }
-    const { startStudio } = await import('/l200/studio.js?v=19');
+    const { startStudio } = await import('/l200/studio.js?v=20');
     if (shell.running && !gl.isContextLost()) await startStudio(shell);
     else shell.fail('The 3D view lost its graphics connection.');
   } else {
@@ -150,7 +150,7 @@ async function start() {
       preload('/l200/pkm-drive.js?v=19');
       preload('/accra3d/drive-mode.js?v=20');
     }
-    const { startAccra } = await import('/accra3d/city.min.js?v=21');
+    const { startAccra } = await import('/accra3d/city.min.js?v=22');
     if (shell.running && !gl.isContextLost()) await startAccra(shell);
     else shell.fail('The 3D view lost its graphics connection.');
   }

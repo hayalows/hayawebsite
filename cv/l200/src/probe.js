@@ -20,23 +20,35 @@ export async function loadProbe(THREE) {
     // minus one, including exact powers of two. Keep the original 2^-16
     // floor and 8-bit source range; no per-pixel logarithm or power.
     const scales = Float32Array.from({ length: 21 }, (_, i) => 255 * 2 ** (16 - i));
+    // Separable 3:1 upsampling. Each vertical blend feeds two adjacent
+    // pixels instead of reloading the four original texels per component.
+    // 64-bit intermediates represent the 8-bit atlas's weighted Float32
+    // samples exactly. Round to Float32 only after the horizontal pass.
+    const stride = 384 * 3;
+    const line = new Float64Array(stride);
     let cursor = 0;
     for (let y = 0; y < 768; y++) {
       const row = y >> 1;
       const deltaY = y & 1 ? 1 : -1;
-      const dy = ((row + deltaY) >> 3) === (row >> 3) ? deltaY * 384 * 3 : 0;
+      const dy = ((row + deltaY) >> 3) === (row >> 3) ? deltaY * stride : 0;
+      const start = row * stride;
+      for (let c = 0; c < stride; c++) {
+        line[c] = (3 * linear[src[start + c]] + linear[src[start + dy + c]]) / 16;
+      }
       for (let x = 0; x < 768; x++) {
-        const col = x >> 1, deltaX = x & 1 ? 1 : -1;
-        const dx = ((col + deltaX) >> 3) === (col >> 3) ? deltaX * 3 : 0;
-        for (let c = 0; c < 3; c++) {
-          const i = (row * 384 + col) * 3 + c;
-          rgb[c] = (9 * linear[src[i]] + 3 * linear[src[i + dx]] +
-            3 * linear[src[i + dy]] + linear[src[i + dx + dy]]) / 16;
-        }
-        const peak = Math.max(bits[0], bits[1], bits[2], 0x37800000); // 2^-16 as float32
+        const i = (x >> 1) * 3;
+        const j = (x & 15) === 0 || (x & 15) === 15 ? i : i + (x & 1 ? 3 : -3);
+        rgb[0] = 3 * line[i] + line[j];
+        rgb[1] = 3 * line[i + 1] + line[j + 1];
+        rgb[2] = 3 * line[i + 2] + line[j + 2];
+        const peak = Math.max(bits[0], bits[1], bits[2], 0x37800000);
         const exp = ((peak - 1) >>> 23) - 126;
         const scale = scales[exp + 16];
-        for (let c = 0; c < 3; c++) data[cursor++] = Math.round(rgb[c] * scale);
+        // All values are non-negative; Uint8Array truncates after the
+        // half-unit bias, exactly the old nearest-byte rounding rule.
+        data[cursor++] = rgb[0] * scale + 0.5;
+        data[cursor++] = rgb[1] * scale + 0.5;
+        data[cursor++] = rgb[2] * scale + 0.5;
         data[cursor++] = 128 + exp;
       }
     }
