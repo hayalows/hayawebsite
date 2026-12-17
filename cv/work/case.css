@@ -104,7 +104,7 @@
 .booth{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1.4rem;align-items:center;margin-top:1.6rem}
 .booth__frame{position:relative;aspect-ratio:4/5;overflow:hidden;border-radius:20px;background:radial-gradient(70% 50% at 50% 30%,#fff3d6,#f2e3c2 60%,#e9d2a6);border:10px solid #fffaf0;box-shadow:0 30px 60px rgb(0 0 0 / .5);transform:rotate(-1.5deg)}
 .booth__person{position:absolute;left:50%;bottom:0;width:72%;transform:translateX(-50%);fill:#2a2522}
-.booth__prop{position:absolute;left:50%;top:44%;width:86%;transform:translate(-50%,-50%) rotate(-4deg);filter:drop-shadow(0 12px 18px rgb(0 0 0 / .35));transition:transform .5s cubic-bezier(.34,1.56,.64,1)}
+.booth__prop{position:absolute;left:50%;top:44%;width:86%;transform:translate(-50%,-50%) rotate(-4deg);height:auto;transition:transform .5s cubic-bezier(.34,1.56,.64,1)}
 .booth__prop.is-new{animation:prop-in .55s cubic-bezier(.34,1.56,.64,1)}
 @keyframes prop-in{from{transform:translate(-50%,-30%) rotate(8deg) scale(.7);opacity:0}}
 .booth__flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none}
@@ -117,7 +117,8 @@
 .booth__picks button[aria-pressed="true"]{border-color:#e4572e;background:#1b1210}
 .booth__picks img{width:100%;height:100%;object-fit:contain}
 .booth__snap{margin-top:1rem}
-@media (max-width:760px){.booth{grid-template-columns:1fr}.booth__frame{max-width:340px;margin:0 auto}}
+@media (prefers-reduced-motion:reduce){.booth__prop.is-new,.booth__flash.is-on{animation:none}.booth__prop,.booth__picks button{transition:none}}
+@media (max-width:760px){.booth{grid-template-columns:1fr}.booth__frame{width:100%;max-width:340px;margin:0 auto}}
 
 /* English Chat Finder scan */
 .scan{margin-top:1.6rem}
