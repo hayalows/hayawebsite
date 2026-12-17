@@ -3405,7 +3405,7 @@ const detailReady = (async () => {
   cityReady = true;
   void bakeCityVisibility();
   // Warm the driving code while the visitor looks around, so Drive opens without a wait.
-  const warmDrive = () => { if (!navigator.connection?.saveData) import('./drive-mode.js?v=19').catch(() => {}); };
+  const warmDrive = () => { if (!navigator.connection?.saveData) import('./drive-mode.js?v=20').catch(() => {}); };
   for (const event of ['pointerenter', 'focus']) $('takeWheel').addEventListener(event, warmDrive, { once: true });
   sceneDirty = true;
 })();
@@ -3420,7 +3420,7 @@ async function openDrive(auto = false) {
   button.textContent = 'Opening…';
   loadingDrive = true;
   try {
-    const { mountDrive } = await import('./drive-mode.js?v=19');
+    const { mountDrive } = await import('./drive-mode.js?v=20');
     await detailReady;
     if (!shell.running) return;
     driveMode ??= mountDrive({

@@ -8,6 +8,7 @@ const { join } = require('node:path');
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROME, args: ['--enable-unsafe-swiftshader'] });
   try {
+    const { encodeProbeSource } = await import('./src/probe-codec.js');
     const page = await browser.newPage();
     await page.goto('http://127.0.0.1:8001/l200/src/README.md');
     const bytes = await page.evaluate(async () => {
@@ -37,6 +38,6 @@ const { join } = require('node:path');
       if (!out.some(Boolean)) throw Error('Empty environment');
       return Array.from(out);
     });
-    writeFileSync(join(__dirname, 'studio-probe.bin'), deflateSync(Buffer.from(bytes), { level: 9 }));
+    writeFileSync(join(__dirname, 'studio-probe-v4.bin'), deflateSync(encodeProbeSource(bytes), { level: 9 }));
   } finally { await browser.close(); }
 })();

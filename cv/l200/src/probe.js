@@ -1,14 +1,16 @@
+import { readProbeStream } from './probe-codec.js';
+
 // The legacy PMREM generator uses a fixed 768px atlas and a costly blur.
 // Decode a compact copy of the default showroom in parallel with setup.
 // Every tile boundary is a multiple of 16. Clamp within faces on expansion.
 export async function loadProbe(THREE) {
   if (!window.DecompressionStream) return null;
   try {
-    const response = await fetch('/l200/studio-probe.bin?v=3');
+    const response = await fetch('/l200/studio-probe-v4.bin');
     if (!response.ok) return null;
     const stream = response.body.pipeThrough(new DecompressionStream('deflate'));
-    const src = new Uint8Array(await new Response(stream).arrayBuffer());
-    if (src.length !== 384 * 384 * 3) return null;
+    const src = await readProbeStream(stream);
+    if (!src) return null;
     const linear = Float32Array.from({ length: 256 }, (_, i) => i ? 2 ** ((i - 184) / 20) : 0);
     const data = new Uint8Array(768 * 768 * 4);
     const rgb = new Float32Array(3);

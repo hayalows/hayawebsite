@@ -417,18 +417,25 @@ export function buildVehicle(THREE, id, opts = {}) {
   const ghW = W - 0.06;
   const ghHalf = (x, y) => halfW(x, y, true) * (ghW / W) + 0.004;
   const glazing = [];
+  // Retain the same curved glass and the same window seams from the seat.
+  // A single low-opacity back face keeps markings and traffic signals legible.
+  const clearGlass = new THREE.MeshBasicMaterial({
+    color: col('#b2d4de'), side: THREE.BackSide, transparent: true, opacity: 0.042, depthWrite: false,
+  });
   function windowPane(geo, parent = body) {
     const pane = add(geo, M.glass, parent, false);
     glazing.push(pane);
     return pane;
   }
-  // The laminated windscreen bows in both directions. Side windows hinge with each door,
-  // rather than leaving an unbroken glass box across all four open doorways.
-  windowPane(loft(20, 9, (u, v) => {
+  // The laminated windscreen bows in both directions. Its attachments sample
+  // the identical surface, so the wipers follow the curvature without floating.
+  const windscreen = (u, v) => {
     const a = 1 - u * 2, y = belt + v * (roof - belt - 0.05);
     const x = cowlX - 0.02 + (wsTopX - cowlX + 0.01) * v;
     return [x + 0.059 * (1 - a * a) + 0.042 * v * (1 - v), y, a * (ghHalf(x, y) - 0.01)];
-  }));
+  };
+  const frontGlass = windowPane(loft(20, 9, windscreen));
+  frontGlass.name = 'windscreen';
   if (!isV8) windowPane(loft(8, 3, (u, v) => {
     const y = belt + v * (roof - belt - 0.075);
     return [ghRearBase + 0.06 * v, y, (u * 2 - 1) * ghHalf(ghRearBase, y)];
@@ -471,8 +478,24 @@ export function buildVehicle(THREE, id, opts = {}) {
     // DLO chrome surround for the SUV
     if (isV8) band(wsTopX - 0.45, roof - 0.085, xR + 0.45, roof - 0.095, 0.022, M.chrome, side);
   }
-  // wipers
-  for (const z of [-0.45, 0.15]) { const w = boxAt(0.02, 0.012, 0.62, cowlX + 0.02, belt + 0.03, z, M.black); w.rotation.y = 0.18; }
+  // Parked blades run along the bottom of the glass, just above its surface.
+  for (const [from, to] of [[0.08, 0.46], [0.52, 0.90]]) {
+    const blades = [0.010, 0.018].map((o, i) => loft(10, 1, (u, v) => {
+      const p = windscreen(from + (to - from) * u, 0.036 + 0.031 * u + v * 0.022);
+      p[0] += o; return p;
+    }, i === 0));
+    const tip = new THREE.Vector3(...windscreen((from + to) / 2, 0.057));
+    tip.x += 0.023;
+    const base = new THREE.Vector3(...windscreen(to - 0.02, 0));
+    base.x += 0.036; base.y -= 0.01;
+    const arm = new THREE.Vector3().subVectors(tip, base);
+    const brace = new THREE.BoxGeometry(arm.length(), 0.013, 0.013)
+      .applyMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(
+        new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(1, 0, 0), arm.normalize())))
+      .translate((base.x + tip.x) / 2, (base.y + tip.y) / 2, (base.z + tip.z) / 2);
+    const m = add(pack(THREE, [...blades, brace]), M.black, body, false);
+    m.name = 'wiper';
+  }
 
   // ---------- doors, hood, tailgate (opening panels) ----------
   const panels = {};
@@ -790,10 +813,12 @@ export function buildVehicle(THREE, id, opts = {}) {
   const clusterCanvas = document.createElement('canvas'); clusterCanvas.width = 512; clusterCanvas.height = 192;
   const clusterTex = srgb(new THREE.CanvasTexture(clusterCanvas));
   const screenM = new THREE.MeshStandardMaterial({ map: clusterTex, emissive: col('#ffffff'), emissiveMap: clusterTex, emissiveIntensity: 0.9, roughness: 0.3 });
-  const cluster = add(new THREE.PlaneGeometry(isV8 ? 0.4 : 0.34, 0.14), screenM, interior, false);
-  cluster.position.set(dashX - 0.19, belt + 0.13, -0.38); cluster.rotation.y = -Math.PI / 2;
-  const binnacle = rbox(0.04, 0.18, isV8 ? 0.45 : 0.39, 0.016, M.trim, interior);
-  binnacle.position.set(dashX - 0.148, belt + 0.13, -0.38);
+  const cluster = add(new THREE.PlaneGeometry(isV8 ? 0.38 : 0.34, 0.126), screenM, interior, false);
+  cluster.position.set(dashX - 0.175, belt + 0.208, -0.38); cluster.rotation.y = -Math.PI / 2;
+  const binnacle = rbox(0.044, 0.15, isV8 ? 0.41 : 0.37, 0.016, M.trim, interior);
+  binnacle.position.set(dashX - 0.141, belt + 0.208, -0.38);
+  const pedestal = rbox(0.136, 0.094, isV8 ? 0.41 : 0.37, 0.018, M.trim, interior);
+  pedestal.position.set(dashX - 0.105, belt + 0.137, -0.38);
   // Centre screen: a live map while driving, a quiet brand page in the showroom.
   const navCanvas = document.createElement('canvas'); navCanvas.width = 512; navCanvas.height = 290;
   const navTex = srgb(new THREE.CanvasTexture(navCanvas));
@@ -818,7 +843,7 @@ export function buildVehicle(THREE, id, opts = {}) {
   }
   navIdle(navCanvas.getContext('2d'), 512, 290); navTex.needsUpdate = true;
   // steering wheel
-  const wheelPivot = new THREE.Group(); wheelPivot.position.set(dashX - 0.3, belt + 0.06, -0.38); wheelPivot.rotation.z = -0.42; interior.add(wheelPivot);
+  const wheelPivot = new THREE.Group(); wheelPivot.position.set(dashX - 0.29, belt - 0.016, -0.38); wheelPivot.rotation.z = -0.42; interior.add(wheelPivot);
   const steer = new THREE.Group(); wheelPivot.add(steer);
   const rim = add(new THREE.TorusGeometry(0.185, 0.018, 12, 40), M.leather, steer); rim.rotation.y = Math.PI / 2;
   const hub = rbox(0.05, 0.1, 0.12, 0.03, M.interior, steer);
@@ -848,23 +873,25 @@ export function buildVehicle(THREE, id, opts = {}) {
   const domeM = new THREE.MeshStandardMaterial({ color: col('#d8d2c6'), emissive: col('#ffe9cc'), emissiveIntensity: 0, roughness: 0.4 });
   boxAt(0.16, 0.012, 0.3, seatX - 0.2, roof - 0.135, 0, domeM, interior).castShadow = false;
   const ambient = boxAt(0.01, 0.006, W - 0.45, dashX - 0.2, belt - 0.02, 0, new THREE.MeshStandardMaterial({ color: col('#BBA783'), emissive: col('#BBA783'), emissiveIntensity: 0 }), interior);
-  const mirror = rbox(0.043, 0.075, 0.25, 0.02, M.black, interior);
-  mirror.position.set(wsTopX - 0.13, roof - 0.185, 0.02);
-  const mirrorFace = boxAt(0.004, 0.057, 0.216, wsTopX - 0.154, roof - 0.185, 0.02, M.satin, interior);
-  mirrorFace.castShadow = false;
-  // The exterior shell is tinted. Inside, use a clear face so the road and signal colours stay legible.
-  const paneGeo = new THREE.BufferGeometry();
-  const lower = belt + 0.04, upper = roof - 0.10;
-  const a = cowlX - 0.05, b = wsTopX + 0.045;
-  paneGeo.setAttribute('position', new THREE.Float32BufferAttribute([
-    a, lower, -ghHalf(a, lower), a, lower, ghHalf(a, lower),
-    b, upper, ghHalf(b, upper), b, upper, -ghHalf(b, upper),
-  ], 3));
-  paneGeo.setIndex([0, 1, 2, 0, 2, 3]); paneGeo.computeVertexNormals();
-  const pane = add(paneGeo, new THREE.MeshBasicMaterial({
-    color: col('#aad4de'), side: THREE.DoubleSide, transparent: true, opacity: 0.065, depthWrite: false,
-  }), interior, false);
-  pane.visible = false;
+  // The mirror hangs in front of the driver, high enough that the central
+  // forward cone stays clear. Use the existing environment, not a second render.
+  const [mirrorX, mirrorY, mirrorZ] = windscreen(0.646, 0.787);
+  const mount = new THREE.Group();
+  mount.position.set(mirrorX - 0.030, mirrorY, mirrorZ);
+  mount.rotation.y = -0.23; interior.add(mount);
+  const mirrorWidth = isV8 ? 0.126 : 0.140;
+  rbox(0.028, 0.042, mirrorWidth, 0.013, M.black, mount);
+  const reflector = new THREE.MeshStandardMaterial({
+    color: col('#697d86'), metalness: 0.93, roughness: 0.15, envMapIntensity: 0.72,
+    // Diffuse, dim glass tone remains visible before the scene's probe is ready.
+    emissive: col('#647b84'), emissiveIntensity: 0.20,
+  });
+  reflector.userData.pkmIndoor = true;
+  const mirrorFace = add(new THREE.PlaneGeometry(mirrorWidth - 0.016, 0.031), reflector, mount, false);
+  mirrorFace.position.x = -0.0142; mirrorFace.rotation.y = -Math.PI / 2;
+  mirrorFace.name = 'rear-view glass';
+  const stem = boxAt(0.042, 0.050, 0.020, mirrorX - 0.031, mirrorY + 0.042, mirrorZ, M.black, interior);
+  stem.rotation.z = -0.43; stem.castShadow = false;
 
   // Trim the inside of the A pillars so the painted pillar never reads as a flat slab from the seat.
   const pillarTrim = new THREE.MeshStandardMaterial({ color: col(isV8 ? '#b7a994' : '#2f3231'), roughness: 0.85 });
@@ -1041,8 +1068,7 @@ export function buildVehicle(THREE, id, opts = {}) {
   // ---------- public API ----------
   const state = { head: false, brake: false, reverse: false, left: false, right: false, hazard: false, interiorGlow: 0 };
   function setCabinView(active) {
-    for (const glass of glazing) glass.visible = !active;
-    pane.visible = active;
+    for (const glass of glazing) glass.material = active ? clearGlass : M.glass;
     state.interiorGlow = active;
   }
   function setPaint(hex, metal) {
@@ -1123,7 +1149,7 @@ export function buildVehicle(THREE, id, opts = {}) {
   const vehicle = {
     spec: S, root, car, body, wheels, steer, interior, panels, clickable, state, materials: M,
     setPaint, togglePanel, update, drawCluster, drawNav, setCabinView, setLightsActive,
-    driverEye: new THREE.Vector3(seatX - 0.12, Math.min(roof - 0.19, belt + 0.36), -0.38), // ahead of the headrest
+    driverEye: new THREE.Vector3(seatX - 0.237, Math.min(roof - 0.20, belt + 0.41), -0.38), // high and just ahead of the headrest
     dims: { length: xF - xR, width: W, height: roof, front: xF, rear: xR },
   };
   // Baked ambient occlusion, sliced over idle frames so it never holds up the first picture.

@@ -18,7 +18,7 @@
 <title>Liberation Road — Jubilee House to the Accra Ghana Temple</title>
 <link rel="preload" href="/assets/fonts/inter-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" as="image" href="/assets/posters/accra-1600.webp" imagesrcset="/assets/posters/accra-900.webp 900w, /assets/posters/accra-1600.webp 1600w" imagesizes="100vw" fetchpriority="high">
-<link rel="modulepreload" href="/assets/scene-shell.js?v=20">
+<link rel="modulepreload" href="/assets/scene-shell.js?v=21">
 <link rel="stylesheet" href="/assets/scene-shell.css?v=20">
 <style>@font-face{font-family:"Inter";src:url("/assets/fonts/inter-latin-wght.woff2") format("woff2");font-weight:100 900;font-display:swap}</style>
 <style>
@@ -163,6 +163,10 @@
   #driveStatus { position: fixed; z-index: 12; left: 50%; transform: translateX(-50%); bottom: max(80px, calc(env(safe-area-inset-bottom) + 72px)); background: #171510f2; border-radius: 10px; color: #fff2d5; padding: 10px 14px; width: max-content; max-width: 90vw; }
   #driveStatus:empty { display: none; }
   body.driving #driveStatus { bottom: 120px; }
+  /* Leave the physical speed, gear, and navigation displays unobstructed. */
+  @media (pointer: fine) {
+    body.driving[data-drive-camera="cabin"] #driveStatus { bottom: max(16px, env(safe-area-inset-bottom)); pointer-events: none; }
+  }
   #info.hide { visibility: hidden; }
   #mini canvas { display: block; }
   body.driving #mini { pointer-events: none; }
@@ -316,7 +320,7 @@
 </dialog>
 <p id="driveStatus" role="status"></p>
 </div>
-<script type="module" src="/assets/scene-shell.js?v=20"></script>
+<script type="module" src="/assets/scene-shell.js?v=21"></script>
 <script src="/analytics-tracker.js?v=3" defer></script>
 </body>
 </html>

@@ -4,7 +4,7 @@ import { buildShowroom, buildCourse } from './world.js';
 import { adaptLegacyThree } from './legacy.js';
 import { chooseEngine } from './engine-choice.js';
 
-import { buildVehicle, holdOcclusion, SPECS, VehicleAudio, DriveController, makeCollider, createHud, createTouch, createDriveBar, veil, paintNavMap, DRIVE_HINT, HUD_CSS } from '/l200/pkm-drive.js?v=18';
+import { buildVehicle, holdOcclusion, SPECS, VehicleAudio, DriveController, makeCollider, createHud, createTouch, createDriveBar, veil, paintNavMap, DRIVE_HINT, HUD_CSS } from '/l200/pkm-drive.js?v=19';
 
 export async function startStudio(shell) {
 const $ = (s, r = document) => r.querySelector(s);
@@ -651,6 +651,9 @@ render(0);
 if (!shell.running) return;
 syncToggles();
 shell.ready();
+// The direct track link requested driving. Before ready, the inert canvas
+// cannot take focus; do not steal focus if the user chose another control.
+if (directDrive && mode === 'drive' && document.activeElement === document.body) canvas.focus({ preventScroll: true });
 showroom.firstSweep(performance.now() + 1200); // the room opens fully lit, then light passes over your name
 // Build the other car and the course when the visitor chooses them.
 

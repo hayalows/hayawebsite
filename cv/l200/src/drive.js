@@ -509,14 +509,20 @@ export class DriveController {
           want.x -= clamp(d.ax * 0.004, -0.035, 0.035);
           want.z += clamp(d.ay * 0.003, -0.025, 0.025);
         }
-        v.body.localToWorld(want);
-        const glance = clamp(this.orbitYaw - 0.1, -1.22, 1.22) + (calm ? 0 : d.steer * 0.14);
-        const tilt = -0.18 - this.orbitPitch * 0.7;
+        // r128 localToWorld reads the cached matrix. Quaternion access also refreshes
+        // the ancestors, so it has to happen before using the driver eye.
         v.body.getWorldQuaternion(this.cabinRotation);
+        v.body.localToWorld(want);
+        // Look ahead down the lane. A small glance into a moving turn follows yaw
+        // rate, not wheel lock at a stop. Keep the horizon stable under braking.
+        const turn = calm ? 0 : clamp(d.r * 0.14, -0.075, 0.075) * clamp(speed / 5, 0, 1);
+        this._cabinLead = !this._camInit || calm ? 0 : damp(this._cabinLead ?? 0, turn, 6, dt);
+        const glance = clamp(this.orbitYaw - 0.018, -1.19, 1.19) + this._cabinLead;
+        const tilt = -0.148 - this.orbitPitch * 0.68 + (calm ? 0 : d.pitch * 0.42);
         this.cabinDirection.set(Math.cos(glance), tilt, -Math.sin(glance)).applyQuaternion(this.cabinRotation);
         look.copy(want).addScaledVector(this.cabinDirection, 10);
         stiff = 34; near = 0.018;
-        fov = cam.aspect < 0.9 ? 70 : 62 + Math.min(3, speed * 0.07); break;
+        fov = 64 + 7 * clamp((1.34 - cam.aspect) / 0.55, 0, 1); break;
       }
       case 'hood': {
         const e = new THREE.Vector3(v.spec.wheelbase / 2 - 0.3, v.spec.roof + 0.1, 0); v.body.localToWorld(e);
