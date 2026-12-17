@@ -33,7 +33,7 @@
 .scene-intro__actions { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
 .scene-intro__actions a { display: inline-grid; align-items: center; min-height: 44px; }
 .scene-intro__actions [data-scene-retry] { background: #e8d3aa; color: #201910; border-radius: 8px; padding: 0 14px; text-decoration: none; font-weight: 650; }
-body:not([data-scene-state="ready"]) :is(.pkm-hud, .pkm-touch) { display: none !important; }
+body:not([data-scene-state="ready"]) :is(.pkm-hud, .pkm-touch, .pkm-veil) { display: none !important; }
 
 /* Loading: slow push-in on the poster, a quiet progress line, then a cross-fade into the live 3D */
 .scene-preview, .scene-intro { transition: opacity .7s cubic-bezier(.23,1,.32,1); }
@@ -50,3 +50,47 @@ body:not([data-scene-state]) .scene-intro [role="status"]::after {
 }
 @keyframes scene-load { from { background-position: -40% 0, 0 0; } to { background-position: 140% 0, 0 0; } }
 @media (prefers-reduced-motion: reduce) { body:not([data-scene-state]) .scene-intro [role="status"]::after { animation: none; } }
+
+/* The inactive stage is never a bogus stop in keyboard navigation.
+   Reserve a steady status line while the shader and texture stages change. */
+.scene-intro [role="status"] { min-height: 2.3em; }
+.scene-models { display: flex; flex-wrap: wrap; gap: .5rem; }
+.scene-models button {
+  border: 1px solid #817664; background: #191714; color: inherit; font: inherit;
+  padding: .55rem .9rem; border-radius: 99px; min-height: 44px; cursor: pointer;
+}
+.scene-models button[aria-pressed="true"] { background: #f5efe4; color: #201910; border-color: #f5efe4; }
+.scene-models button:focus-visible { outline: 2px solid #e8d3aa; outline-offset: 3px; }
+[data-still-spec] { font-variant-numeric: tabular-nums; color: #ddd3c1; }
+body[data-scene-state="failed"] .scene-intro__description { display: none; }
+@media (min-width: 900px) {
+  body[data-mode][data-scene-state="failed"] .scene-preview {
+    left: auto; width: 68%; object-fit: contain; background: #0b0a09;
+  }
+  body[data-mode][data-scene-state="failed"] .scene-intro {
+    background: linear-gradient(90deg,#0b0a09 32%,transparent 44%); align-items: center;
+  }
+  body[data-mode][data-scene-state="failed"] .scene-intro__body { max-width: 28vw; }
+  body[data-mode][data-scene-state="failed"] .scene-intro h1 { font-size: clamp(2.5rem, 4.2vw, 4.5rem); }
+}
+@media (max-width: 899px) and (orientation: portrait), (max-width: 639px) {
+  body[data-mode][data-scene-state="failed"] .scene-preview {
+    height: min(47svh, 84vw); object-fit: cover; object-position: center center; background: #0b0a09;
+  }
+  body[data-mode][data-scene-state="failed"] .scene-intro {
+    background: linear-gradient(0deg, #0b0a09 calc(100% - min(47svh, 84vw)), transparent calc(100% - min(35svh, 62vw)));
+    padding-top: min(47svh, 84vw); align-items: center;
+  }
+}
+@media (min-width: 640px) and (max-width: 899px) and (orientation: landscape) {
+  body[data-mode][data-scene-state="failed"] .scene-preview {
+    left: auto; width: 57%; object-fit: contain; background: #0b0a09;
+  }
+  body[data-mode][data-scene-state="failed"] .scene-intro {
+    background: linear-gradient(90deg,#0b0a09 43%,transparent 53%);
+    padding: 16px 20px; align-items: center;
+  }
+  body[data-mode][data-scene-state="failed"] .scene-intro__body { max-width: calc(43vw - 20px); }
+  body[data-mode][data-scene-state="failed"] .scene-intro h1 { font-size: 2.2rem; }
+  body[data-mode][data-scene-state="failed"] .scene-models button { padding: .4rem .55rem; }
+}

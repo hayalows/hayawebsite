@@ -58,6 +58,12 @@ export class VehicleAudio {
     // wind / road noise
     const n = this._noise(); this.windLP = c.createBiquadFilter(); this.windLP.type = 'lowpass'; this.windLP.frequency.value = 600;
     this.wind = c.createGain(); this.wind.gain.value = 0; n.connect(this.windLP).connect(this.wind).connect(this.master);
+    // Rolling tread has a different spectrum from high-speed airflow. Reuse
+    // the running noise source, and use no fetched samples or per-frame nodes.
+    this.roadBP = c.createBiquadFilter(); this.roadBP.type = 'bandpass';
+    this.roadBP.frequency.value = 310; this.roadBP.Q.value = 0.65;
+    this.road = c.createGain(); this.road.gain.value = 0;
+    n.connect(this.roadBP).connect(this.road).connect(this.master);
     // tyre squeal
     const n2 = this._noise(); this.sqBP = c.createBiquadFilter(); this.sqBP.type = 'bandpass'; this.sqBP.frequency.value = 1300; this.sqBP.Q.value = 9;
     this.sq = c.createGain(); this.sq.gain.value = 0; n2.connect(this.sqBP).connect(this.sq).connect(this.master);
@@ -118,7 +124,24 @@ export class VehicleAudio {
     const n = c.createBufferSource(); n.buffer = this.noiseBuf; const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 700;
     const g = c.createGain(); n.connect(lp).connect(g).connect(this.master); this._env(g, t, 0.002, 0.5, 0.07); n.start(t); n.stop(t + 0.15);
   }
-  crash(v) { this.thunk(Math.min(1, 0.3 + v)); this.click(600, Math.min(0.6, v), 0.15); }
+  crash(v, contact = 'structure') {
+    if (!this.ctx || this.muted || !Number.isFinite(v) || v <= 0 || this.ctx.state !== 'running') return;
+    const c = this.ctx, t = c.currentTime;
+    // Treat resting touches as silence; rapid contacts must not stack voices.
+    const strength = Math.min(1, Math.max(0, (v - 0.035) / 0.965));
+    if (!strength || (t - (this._lastCrashAt ?? -Infinity) < 0.14)) return;
+    this._lastCrashAt = t;
+    const weight = strength ** 0.72, vehicle = contact === 'vehicle';
+    const body = c.createOscillator(), level = c.createGain();
+    body.type = 'sine';
+    body.frequency.setValueAtTime((vehicle ? 104 : 86) + weight * 28, t);
+    body.frequency.exponentialRampToValueAtTime(vehicle ? 48 : 39, t + 0.085);
+    body.connect(level).connect(this.master);
+    this._env(level, t, 0.003, 0.28 * weight, 0.07 + weight * 0.16);
+    body.start(t); body.stop(t + 0.26);
+    this.click(vehicle ? 960 : 535, 0.17 * weight, 0.025 + weight * 0.07);
+    if (vehicle && strength > 0.18) this.click(2380, 0.078 * weight, 0.035 + 0.03 * weight);
+  }
 
   /** called every frame */
   update(st, spec, dt) {
@@ -158,10 +181,18 @@ export class VehicleAudio {
     const speed = Math.hypot(st.vx, st.vy);
     this.wind.gain.setTargetAtTime(Math.min(0.32, speed * speed * 0.00018), t, 0.2);
     this.windLP.frequency.setTargetAtTime(400 + speed * 40, t, 0.2);
+    if (t >= (this._nextRoadUpdate ?? 0) || speed === 0) {
+      this._nextRoadUpdate = t + 1 / 30;
+      const hard = st.surface === 'asphalt' || st.surface === 'floor' || st.surface === 'pavers';
+      const stone = st.surface === 'pavers';
+      const floor = st.surface === 'floor';
+      this.roadBP.frequency.setTargetAtTime((stone ? 520 : floor ? 195 : 305) + Math.min(400, speed * 10), t, 0.14);
+      this.road.gain.setTargetAtTime(hard ? Math.min(stone ? 0.12 : 0.09, Math.max(0, speed - 0.3) * (floor ? 0.0025 : 0.005)) : 0, t, 0.12);
+    }
     const sq = st.surface === 'asphalt' ? Math.max(0, st.slip - 0.35) : 0;
     this.sq.gain.setTargetAtTime(Math.min(0.28, sq * 0.4), t, 0.05);
     this.sqBP.frequency.setTargetAtTime(1100 + Math.sin(t * 13) * 120 + speed * 8, t, 0.02);
-    this.gravel.gain.setTargetAtTime(st.surface !== 'asphalt' && st.surface !== 'floor' ? Math.min(0.4, speed * 0.03) : 0, t, 0.1);
+    this.gravel.gain.setTargetAtTime(st.surface !== 'asphalt' && st.surface !== 'floor' && st.surface !== 'pavers' ? Math.min(0.4, speed * 0.03) : 0, t, 0.1);
     // inside the cabin everything is muffled
     this.cabinFilter.frequency.setTargetAtTime(this.cabin ? 1500 : 18000, t, 0.1);
   }

@@ -4,7 +4,7 @@
 export async function loadProbe(THREE) {
   if (!window.DecompressionStream) return null;
   try {
-    const response = await fetch('/l200/studio-probe.bin?v=2');
+    const response = await fetch('/l200/studio-probe.bin?v=3');
     if (!response.ok) return null;
     const stream = response.body.pipeThrough(new DecompressionStream('deflate'));
     const src = new Uint8Array(await new Response(stream).arrayBuffer());
@@ -12,6 +12,12 @@ export async function loadProbe(THREE) {
     const linear = Float32Array.from({ length: 256 }, (_, i) => i ? 2 ** ((i - 184) / 20) : 0);
     const data = new Uint8Array(768 * 768 * 4);
     const rgb = new Float32Array(3);
+    const bits = new Uint32Array(rgb.buffer);
+    // Positive IEEE-754 values sort in the same order as their bit
+    // patterns. The exponent of the previous float gives ceil(log2(x))
+    // minus one, including exact powers of two. Keep the original 2^-16
+    // floor and 8-bit source range; no per-pixel logarithm or power.
+    const scales = Float32Array.from({ length: 21 }, (_, i) => 255 * 2 ** (16 - i));
     let cursor = 0;
     for (let y = 0; y < 768; y++) {
       const row = y >> 1;
@@ -25,8 +31,9 @@ export async function loadProbe(THREE) {
           rgb[c] = (9 * linear[src[i]] + 3 * linear[src[i + dx]] +
             3 * linear[src[i + dy]] + linear[src[i + dx + dy]]) / 16;
         }
-        const exp = Math.ceil(Math.log2(Math.max(rgb[0], rgb[1], rgb[2], 1 / 65536)));
-        const scale = 255 * 2 ** -exp;
+        const peak = Math.max(bits[0], bits[1], bits[2], 0x37800000); // 2^-16 as float32
+        const exp = ((peak - 1) >>> 23) - 126;
+        const scale = scales[exp + 16];
         for (let c = 0; c < 3; c++) data[cursor++] = Math.round(rgb[c] * scale);
         data[cursor++] = 128 + exp;
       }

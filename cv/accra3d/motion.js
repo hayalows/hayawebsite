@@ -52,28 +52,73 @@ export function createRoadSurface(road, roadXAt, terrace) {
   };
 }
 
-// Three points along the player chassis against a rounded footprint for each nearby car.
-export function trafficContact(vehicles, x, z, yaw, half, radius) {
-  const sin = Math.sin(yaw), cos = Math.cos(yaw);
+// Swept separating axes for two oriented footprints. Relative centre p -> d,
+// unit forward vectors f and g, half lengths a/c and half widths b/e.
+// Rotations are sampled on the simulator's 120 Hz clock, not at display rate.
+// The swept interval catches a crossing even when both endpoints are clear.
+export function boxContact(px, pz, dx, dz, fx, fz, a, b, gx, gz, c, e) {
+  const parallel = Math.abs(fx * gx + fz * gz), side = Math.abs(fx * gz - fz * gx);
+  let entry = -Infinity, exit = 1, nx, nz, correction;
+  let depth = Infinity, ox, oz;
+  function axis(x, z, limit) {
+    const start = px * x + pz * z, end = dx * x + dz * z;
+    if ((start >= limit && end >= limit) || (start <= -limit && end <= -limit)) return false;
+    const overlap = limit - Math.abs(end);
+    if (overlap < depth) {
+      const sign = end < 0 ? -1 : 1;
+      ox = sign * x; oz = sign * z; depth = overlap;
+    }
+    const delta = end - start;
+    if (Math.abs(delta) > 1e-9) {
+      const sign = delta < 0 ? 1 : -1;
+      const near = (sign * limit - start) / delta;
+      if (near > entry) {
+        entry = near; nx = x * sign; nz = z * sign;
+        correction = limit - end * sign;
+      }
+      exit = Math.min(exit, (-sign * limit - start) / delta);
+    }
+    return exit > entry;
+  }
+  if (!axis(fx, fz, a + c * parallel + e * side) || !axis(fz, -fx, b + c * side + e * parallel) ||
+      !axis(gx, gz, c + a * parallel + b * side) || !axis(gz, -gx, e + a * side + b * parallel)) return null;
+  // Existing overlap (a spawn or a turn) separates along the shallowest axis.
+  if (entry < 0) {
+    if (depth <= 0) return null;
+    nx = ox; nz = oz;
+  } else depth = correction;
+  // Midpoint of the shared edge along the contact tangent. Symmetric impacts
+  // do not spin the car; clipping the front and rear corners twists opposite ways.
+  const r = a * Math.abs(fz * nx - fx * nz) + b * Math.abs(fx * nx + fz * nz);
+  const s = c * Math.abs(gz * nx - gx * nz) + e * Math.abs(gx * nx + gz * nz);
+  const offset = nx * dz - nz * dx;
+  const arm = (Math.max(-r, -offset - s) + Math.min(r, -offset + s)) * 0.5;
+  return { nx, nz, depth, arm };
+}
+
+// The drive controller may tick several times per displayed frame. Predict the
+// visible cars over that interval so a slow frame doesn't freeze a neighbour.
+export function trafficContact(vehicles, x, z, yaw, half, radius, prevX = x, prevZ = z, dt = 0, elapsed = 0) {
+  if (!vehicles.length) return null;
+  const fx = Math.sin(yaw), fz = Math.cos(yaw);
   let best = null;
   for (const car of vehicles) {
     const position = car.display ?? car.pos, heading = car.displayYaw ?? car.yaw;
-    const dx = x - position.x, dz = z - position.z;
-    if (dx * dx + dz * dz > 100) continue;
-    const fx = Math.cos(heading), fz = -Math.sin(heading);
-    const span = car.length * 0.5 - car.radius;
-    for (const forward of [-half, 0, half]) {
-      const px = dx + forward * sin, pz = dz + forward * cos;
-      const along = clamp(px * fx + pz * fz, -span, span);
-      const nx = px - along * fx, nz = pz - along * fz;
-      const distance = Math.hypot(nx, nz), depth = radius + car.radius - distance;
-      if (depth <= 0 || (best && depth <= best.depth)) continue;
-      best = {
-        nx: distance > 0.0001 ? nx / distance : -fz,
-        nz: distance > 0.0001 ? nz / distance : fx,
-        depth, vx: fx * car.v, vz: fz * car.v,
-      };
-    }
+    const gx = Math.cos(heading), gz = -Math.sin(heading);
+    const vx = gx * car.v, vz = gz * car.v;
+    const dx = x - position.x - vx * elapsed, dz = z - position.z - vz * elapsed;
+    const px = prevX - position.x - vx * (elapsed - dt), pz = prevZ - position.z - vz * (elapsed - dt);
+    if (Math.min(dx, px) > 8 || Math.max(dx, px) < -8 || Math.min(dz, pz) > 8 || Math.max(dz, pz) < -8) continue;
+    const hit = boxContact(px, pz, dx, dz, fx, fz, half + radius, radius, gx, gz, car.length * 0.5, car.radius);
+    if (!hit || (best && best.depth >= hit.depth)) continue;
+    // Traffic follows a lane: only the impulse along its path can change its speed.
+    hit.vx = vx; hit.vz = vz; hit.kind = 'vehicle';
+    // Only live lane vehicles own a mutable speed. Parked or externally
+    // positioned objects remain fixed, even if a player leans on the throttle.
+    if (car.lane) hit.car = car;
+    hit.alignment = gx * hit.nx + gz * hit.nz;
+    hit.mass = car.kind === 'bus' ? 3400 : car.kind === 'suv' ? 2100 : 1450;
+    best = hit;
   }
   return best;
 }

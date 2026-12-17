@@ -27,7 +27,7 @@ export function createDynamics(spec) {
     steer: 0, rpm: spec.idle, gear: 1, shiftT: 0, engine: false, starting: 0,
     throttle: 0, brake: 0, ax: 0, ay: 0, slip: 0, wheelSpin: 0, wheelSpeed: 0,
     pitch: 0, pitchV: 0, roll: 0, rollV: 0, heave: 0, heaveV: 0, distance: 0,
-    surface: 'asphalt', hit: 0, reverse: false, lastShift: 0,
+    surface: 'asphalt', hit: 0, impactCooldown: 0, lastImpact: 0, impactKind: 'solid', reverse: false, lastShift: 0,
     groundPitch: 0, groundRoll: 0,
   };
 }
@@ -43,9 +43,60 @@ export function sampleTyres(contact, spec, x, z, yaw, out) {
   return out;
 }
 
+// Resolve only the closing component of the velocity at the point of contact.
+// Static objects have no inverse mass; a traffic car can move along its lane.
+// Distances in metres, speed in m/s, arm measured about the player's yaw axis.
+function resolveContact(s, c, sin, cos) {
+  const nx = c.nx, nz = c.nz, arm = c.arm ?? 0;
+  s.x += nx * (c.depth + 1e-6); s.z += nz * (c.depth + 1e-6);
+  const wx = s.vx * sin + s.vy * cos, wz = s.vx * cos - s.vy * sin;
+  const closing = -((wx - (c.vx ?? 0)) * nx + (wz - (c.vz ?? 0)) * nz + arm * s.r);
+  if (closing <= 0) return; // separating: no extra shove, rebound or sound
+
+  const car = c.car, alignment = c.alignment ?? 0;
+  const ratio = car ? s.m / c.mass : 0;
+  const turn = arm * s.m / s.Iz;
+  const rebound = closing < 1.5 ? 0 : Math.min(1.8, closing * 0.075);
+  // A lane car cannot reverse and an arcade chassis should not spin out.
+  // Resolve the impulse again if either limit binds. Simply clipping the yaw
+  // impulse and handing the difference to translation can add kinetic energy.
+  const limit = Math.max(1.2, Math.abs(s.r));
+  const ceiling = car && (car.braking && car.v < 0.5 ? car.v : Math.max(car.v, (car.v0 ?? 15) + 2.5));
+  const angular = arm * turn, traffic = ratio * alignment * alignment;
+  let normal = (closing + rebound) / (1 + angular + traffic), spin, change;
+  for (let i = 0; i < 3; i++) {
+    const yawDelta = turn * normal, laneDelta = -ratio * alignment * normal;
+    spin = clamp(yawDelta, -limit - s.r, limit - s.r);
+    change = car ? clamp(laneDelta, -car.v, ceiling - car.v) : 0;
+    const residual = closing + rebound - normal - spin * arm + change * alignment;
+    if (residual < 1e-9) break;
+    normal += residual / (1 + (spin === yawDelta ? angular : 0) + (change === laneDelta ? traffic : 0));
+  }
+  if (car) {
+    car.v += change;
+    if (closing > 0.65) {
+      car.acceleration = Math.min(-4, car.acceleration || 0);
+      car.braking = true;
+    }
+  }
+  const drag = clamp(wz * nx - wx * nz, -0.16 * normal, 0.16 * normal);
+  const dx = normal * nx + drag * nz, dz = normal * nz - drag * nx;
+  const longitudinal = dx * sin + dz * cos, lateral = dx * cos - dz * sin;
+  s.vx += longitudinal; s.vy += lateral; s.r += spin;
+  // A single sprung-body response, not repeated crash effects while touching.
+  if (closing >= 0.65 && (!s.impactCooldown || (s.lastImpact && closing > s.lastImpact))) {
+    s.hit = Math.min(1, closing / 8);
+    s.lastImpact = closing;
+    s.impactKind = c.kind || 'solid';
+    s.impactCooldown = 0.18;
+    s.pitchV = clamp(s.pitchV - longitudinal * 0.024, -0.5, 0.5);
+    s.rollV = clamp(s.rollV + lateral * 0.022, -0.5, 0.5);
+  }
+}
+
 /**
  * input: { throttle 0..1, brake 0..1, steer -1..1 (left +), handbrake bool }
- * env:   { tyreContact(x,z) -> {height, mu, rough, name}, collide(x,z,yaw) -> {nx,nz,depth,vx?,vz?}|null }
+ * env:   { tyreContact(x,z) -> {height, mu, rough, name}, collide(x,z,yaw,prevX,prevZ,dt) -> {nx,nz,depth,arm?,vx?,vz?}|null }
  */
 export function stepDynamics(s, input, env, dt) {
   const S = s.spec, g = 9.81;
@@ -185,30 +236,25 @@ export function stepDynamics(s, input, env, dt) {
   if (brakeHold && (vxBefore === 0 || vxBefore * s.vx < 0)) s.vx = 0;
   s.vx = clamp(s.vx, -6, S.top);
 
-  // integrate in world (forward = +z at yaw 0)
-  const sin = Math.sin(s.yaw), cos = Math.cos(s.yaw);
-  s.x += (s.vx * sin + s.vy * cos) * dt;
-  s.z += (s.vx * cos - s.vy * sin) * dt;
-  s.yaw += s.r * dt;
-
-  // collisions
+  // The controller always advances by 1/120 s. Split unusually long external
+  // steps as well so the broad phase and small posts cannot be skipped.
   s.hit = Math.max(0, s.hit - dt);
-  if (env.collide) {
-    const c = env.collide(s.x, s.z, s.yaw);
-    if (c) {
-      s.x += c.nx * c.depth; s.z += c.nz * c.depth;
-      const vwx = s.vx * sin + s.vy * cos, vwz = s.vx * cos - s.vy * sin;
-      const vn = (vwx - (c.vx ?? 0)) * c.nx + (vwz - (c.vz ?? 0)) * c.nz;
-      if (vn < 0) {
-        const impact = -vn; s.hit = Math.min(1, impact / 8);
-        const nudge = Math.min(14, -1.06 * vn);
-        const nvx = (vwx + nudge * c.nx) * 0.94, nvz = (vwz + nudge * c.nz) * 0.94;
-        s.vx = nvx * sin + nvz * cos; s.vy = (nvx * cos - nvz * sin) * 0.5;
-        const side = Math.sin(s.yaw) * c.nz - Math.cos(s.yaw) * c.nx; // which way the hit twists the car
-        s.r = s.r * 0.6 + clamp(side * impact * 0.06, -0.8, 0.8);
-        s.lastImpact = impact;
-      }
-    }
+  s.impactCooldown = Math.max(0, s.impactCooldown - dt);
+  const parts = env.collide ? Math.max(1, Math.ceil(dt * 120)) : 1;
+  const tick = dt / parts;
+  for (let i = 0; i < parts; i++) {
+    const sin = Math.sin(s.yaw), cos = Math.cos(s.yaw);
+    const x = s.x, z = s.z;
+    s.x += (s.vx * sin + s.vy * cos) * tick;
+    s.z += (s.vx * cos - s.vy * sin) * tick;
+    s.yaw += s.r * tick;
+    if (!env.collide) continue;
+    const contact = env.collide(s.x, s.z, s.yaw, x, z, tick);
+    if (!contact) continue;
+    resolveContact(s, contact, sin, cos);
+    // A wall and a parked car, or two sides of a corner, can be hit together.
+    const other = env.collide(s.x, s.z, s.yaw, s.x, s.z, 0);
+    if (other) resolveContact(s, other, sin, cos);
   }
 
   // sprung-mass motion (springs + dampers)

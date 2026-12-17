@@ -4,8 +4,9 @@ import { createRain } from '../assets/weather.js';
 import { createDepthPrepass } from '../assets/depth-prepass.js';
 import { createReflectionProbe } from '../assets/reflection-probe.js';
 import { bakeSkyVisibility } from '../assets/sky-visibility.js';
+import { projectSkyReadback } from '../assets/sky-readback.js';
 import './engine.min.js?v=4';
-import { sampleArc } from './motion.js?v=2';
+import { sampleArc } from './motion.js?v=3';
 
 export async function startAccra(shell) {
 const THREE = window.THREE;
@@ -28,7 +29,7 @@ const DRIVE_GATES = [];     // gate leaves that swing open when a car arrives
 const UPDATERS = []; // per-frame callbacks (dt, time)
 
 /* ---------- Renderer / scene / camera ---------- */
-const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+const renderer = new THREE.WebGLRenderer({ canvas: shell.gl.canvas, context: shell.gl, antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, IS_MOBILE ? 1 : 1.5));
 shell.watchCanvas(renderer.domElement);
 renderer.setSize(innerWidth, innerHeight);
@@ -38,7 +39,7 @@ renderer.toneMappingExposure = 0.8;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.autoUpdate = false;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-renderer.domElement.tabIndex = 0;
+renderer.domElement.tabIndex = -1; // The loader makes it focusable once the scene is ready.
 renderer.domElement.setAttribute('aria-label', '3D view of Liberation Road. Use Explore to choose a viewpoint.');
 document.getElementById('stage').appendChild(renderer.domElement);
 const MAX_ANISO = renderer.capabilities.getMaxAnisotropy();
@@ -90,7 +91,11 @@ const NOISE = (function () {
   function v2(x, y, period) {
     const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
     const p = period || 256;
-    const x0 = ((xi % p) + p) % p, y0 = ((yi % p) + p) % p, x1 = (x0 + 1) % p, y1 = (y0 + 1) % p;
+    // Almost all texture samples lie in the first tile: avoid six
+    // divisions per octave there. Preserve wrapping on seams and negatives.
+    const x0 = xi >= 0 && xi < p ? xi : ((xi % p) + p) % p;
+    const y0 = yi >= 0 && yi < p ? yi : ((yi % p) + p) % p;
+    const x1 = x0 + 1 === p ? 0 : x0 + 1, y1 = y0 + 1 === p ? 0 : y0 + 1;
     const a = h(x0, y0), b = h(x1, y0), c = h(x0, y1), d = h(x1, y1);
     const u = s(xf), v = s(yf);
     return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
@@ -179,7 +184,10 @@ function addInstances(geo, mat, items, { cast = true, receive = true, parent = s
     if (it.c !== undefined) im.setColorAt(i, it.c instanceof THREE.Color ? it.c : col(it.c));
   });
   im.instanceMatrix.needsUpdate = true;
-  if (im.instanceColor) im.instanceColor.needsUpdate = true;
+  if (im.instanceColor) {
+    im.instanceColor.needsUpdate = true;
+    im.userData.noPrepass = true;
+  }
   im.castShadow = cast; im.receiveShadow = receive;
   parent.add(im);
   if (parent === scene && items.length >= 8) registerBatch(im);
@@ -234,7 +242,16 @@ function cullInstances(cam = camera) {
    ===================================================================== */
 const TEX = {};
 
-function buildTextures() {
+async function buildTextures() {
+  // Periodically return input and painting to the browser. The seeded
+  // generator resumes in the same order and does not alter the scene.
+  let lastYield = performance.now();
+  async function allowInput() {
+    if (performance.now() - lastYield < 32) return;
+    await shell.yieldFrame();
+    if (!shell.running) throw new Error('Scene loading stopped.');
+    lastYield = performance.now();
+  }
   // Dry-season savanna ground: tired grass with laterite patches (Accra in Harmattan)
   {
     const size = IS_MOBILE ? 256 : 512, c = makeCanvas(size, size);
@@ -250,7 +267,9 @@ function buildTextures() {
     const m = makeCanvas(256, 256);
     paintPixels(m, (u, v) => { const n = NOISE.fbm(u, v, 3, 5) * 255; return [n, n, n]; });
     TEX.macro = texFromCanvas(m, { srgb: false });
+    sky.material.uniforms.cloudMap.value = TEX.macro;
   }
+  await allowInput();
   // Irrigated lawn with mowing stripes
   {
     const size = IS_MOBILE ? 256 : 512, c = makeCanvas(size, size);
@@ -264,6 +283,7 @@ function buildTextures() {
     });
     TEX.lawn = texFromCanvas(c);
   }
+  await allowInput();
   // Laterite verge
   {
     const c = makeCanvas(256, 256);
@@ -287,15 +307,32 @@ function buildTextures() {
     paintPixels(c, (u, v) => asphaltPixel(u, v));
     TEX.asphalt = texFromCanvas(c);
   }
+  await allowInput();
   // Carriageway: 7 m wide (u) × 12 m long (v). Solid edge lines, dashed lane divider, light wheel-track wear.
   {
     const c = makeCanvas(256, 512), g = c.getContext('2d');
-    paintPixels(c, (u, v) => {
+    // A lane is 3.5 m wide. Centre the polished paths on the wheels, not on the
+    // middle of the car. Bake ravelled edges and laterite into the existing map.
+    const bands = Array.from({ length: 256 }, (_, x) => {
+      const u = x / 256, edge = 1 - clamp(Math.min(u, 1 - u) * 8.5, 0, 1);
+      const tyre = Math.abs(Math.abs((u % 0.5) - 0.25) - 0.108);
+      return [1 - 0.21 * Math.exp(-Math.pow(tyre / 0.043, 2)), edge * edge];
+    });
+    paintPixels(c, (u, v, x) => {
       const p = asphaltPixel(u, v, 0x3a3b3d);
-      const wear = Math.exp(-Math.pow((u - 0.23) / 0.06, 2)) + Math.exp(-Math.pow((u - 0.77) / 0.06, 2)) +
-        Math.exp(-Math.pow((u - 0.35) / 0.05, 2)) * 0.6 + Math.exp(-Math.pow((u - 0.65) / 0.05, 2)) * 0.6;
-      const k = 1 - wear * 0.1;
-      return [p[0] * k, p[1] * k, p[2] * k];
+      // Keep the paint's antialiased edge samples stable: chipped paint below
+      // consumes a seeded draw per bright sample, before the city is generated.
+      if (x === 14 || x === 241 || x === 125 || x === 130) {
+        const wear = Math.exp(-Math.pow((u - 0.23) / 0.06, 2)) + Math.exp(-Math.pow((u - 0.77) / 0.06, 2)) +
+          (Math.exp(-Math.pow((u - 0.35) / 0.05, 2)) + Math.exp(-Math.pow((u - 0.65) / 0.05, 2))) * 0.6;
+        const k = 1 - wear * 0.1;
+        return [p[0] * k, p[1] * k, p[2] * k];
+      }
+      const [track, edge] = bands[x];
+      const grade = NOISE.v2(x * 0.13, v * 4, 4);
+      const gravel = edge * (0.35 + grade * 0.65);
+      const k = (track + (grade - 0.5) * 0.22) * 1.22;
+      return [p[0] * k + gravel * 39, p[1] * k + gravel * 23, p[2] * k + gravel * 11];
     });
     const pxm = 256 / 7; // px per metre across
     g.fillStyle = 'rgba(236,233,222,0.92)';
@@ -309,6 +346,14 @@ function buildTextures() {
       if (img.data[i] > 150 && rand() < 0.18) { img.data[i] *= 0.7; img.data[i + 1] *= 0.7; img.data[i + 2] *= 0.7; }
     }
     g.putImageData(img, 0, 0);
+    // Hairline repairs are a different seed from the layout and traffic stream.
+    const fissure = mulberry32(5848);
+    for (let i = 0; i < 18; i++) {
+      let x = 12 + fissure() * 232, y = 20 + fissure() * 376;
+      g.beginPath(); g.moveTo(x, y);
+      for (let j = 0; j < 9; j++) { x += fissure() * 6 - 3; y += fissure() * 9; g.lineTo(x, y); }
+      g.lineWidth = 1.1; g.strokeStyle = 'rgba(18,17,16,0.36)'; g.stroke();
+    }
     TEX.carriage = texFromCanvas(c);
   }
   // Concrete interlocking pavers (sidewalks): 2 m tile
@@ -335,12 +380,13 @@ function buildTextures() {
     const img = g.createImageData(32, 128);
     for (let y = 0; y < 128; y++) for (let x = 0; x < 32; x++) {
       const white = Math.floor(y / 32) % 2 === 0, k = 0.85 + rand() * 0.15, i = (y * 32 + x) * 4;
-      const base = white ? [228, 224, 212] : [32, 31, 30];
+      const base = white ? [201, 193, 175] : [47, 44, 40];
       img.data[i] = base[0] * k; img.data[i + 1] = base[1] * k; img.data[i + 2] = base[2] * k; img.data[i + 3] = 255;
     }
     g.putImageData(img, 0, 0);
     TEX.kerb = texFromCanvas(c);
   }
+  await allowInput();
   // Honed stone slabs for plazas: 3 m tile, 1.5 m slabs
   {
     const c = makeCanvas(512, 512), g = c.getContext('2d');
@@ -353,6 +399,7 @@ function buildTextures() {
     for (let i = 0; i <= 2; i++) { g.beginPath(); g.moveTo(0, i * 256); g.lineTo(512, i * 256); g.stroke(); g.beginPath(); g.moveTo(i * 256, 0); g.lineTo(i * 256, 512); g.stroke(); }
     TEX.slabs = texFromCanvas(c);
   }
+  await allowInput();
   // Namibia Pearl granite cladding: pale grey with dark mica speckle; 1.2 × 0.6 m panels on a 2.4 m tile
   {
     const c = makeCanvas(512, 512), g = c.getContext('2d');
@@ -372,6 +419,7 @@ function buildTextures() {
     }
     TEX.granite = texFromCanvas(c);
   }
+  await allowInput();
   // Cream limestone cladding (Jubilee House): 2.4 m tile, larger panels
   {
     const c = makeCanvas(512, 512), g = c.getContext('2d');
@@ -383,6 +431,7 @@ function buildTextures() {
     for (let i = 0; i <= 2; i++) { g.beginPath(); g.moveTo(0, i * 256); g.lineTo(512, i * 256); g.stroke(); g.beginPath(); g.moveTo(i * 256, 0); g.lineTo(i * 256, 512); g.stroke(); }
     TEX.cream = texFromCanvas(c);
   }
+  await allowInput();
   // Painted render (roadside buildings / walls): neutral so it can be tinted by material colour
   {
     const c = makeCanvas(256, 256);
@@ -405,6 +454,7 @@ function buildTextures() {
     for (let y = 0; y < 16; y++) { g.fillStyle = 'rgba(0,0,0,0.28)'; g.fillRect(0, y * 16 + 13, 256, 3); }
     TEX.roofTiles = texFromCanvas(c);
   }
+  await allowInput();
   // Water normal map (tileable)
   {
     const c = makeCanvas(256, 256);
@@ -416,19 +466,22 @@ function buildTextures() {
     });
     TEX.waterN = texFromCanvas(c, { srgb: false });
   }
+  await allowInput();
   // Palm frond (alpha): rachis with drooping leaflets, drawn along the canvas height
   {
     const c = makeCanvas(128, 512), g = c.getContext('2d');
-    g.clearRect(0, 0, 128, 512);
+    const fringe = mulberry32(313);
     for (let i = 0; i < 48; i++) {
       const t = i / 48, y = 20 + t * 480, len = 58 * Math.sin(Math.PI * (0.12 + t * 0.85)) + 6;
       const shade = 0.8 + rand() * 0.35;
       g.strokeStyle = `rgb(${(70 * shade) | 0},${(110 * shade) | 0},${(38 * shade) | 0})`;
-      g.lineWidth = 3.6 * (1 - t * 0.4);
       for (const side of [-1, 1]) {
-        g.beginPath(); g.moveTo(64, y);
-        g.quadraticCurveTo(64 + side * len * 0.5, y + len * 0.15, 64 + side * len, y + len * 0.55);
-        g.stroke();
+        const reach = len * (0.72 + 0.33 * fringe()), bend = reach * (0.4 + fringe() * 0.62);
+        const start = y + fringe() * 7;
+        g.beginPath(); g.moveTo(64, start - 4);
+        g.quadraticCurveTo(64 + side * reach * 0.52, start + bend * 0.1 - 6, 64 + side * reach, start + bend);
+        g.quadraticCurveTo(64 + side * reach * 0.49, start + bend * 0.17 + 6, 64, start + 5);
+        g.fillStyle = g.strokeStyle; g.fill();
       }
     }
     g.strokeStyle = '#6b6a35'; g.lineWidth = 3; g.beginPath(); g.moveTo(64, 0); g.lineTo(64, 512); g.stroke();
@@ -454,6 +507,14 @@ function buildTextures() {
       const s = 150 + rand() * 105 | 0;
       g.fillStyle = `rgb(${s},${s},${s})`;
       g.beginPath(); g.ellipse(rand() * 256, rand() * 256, 3 + rand() * 4, 1.5 + rand() * 2, rand() * Math.PI, 0, Math.PI * 2); g.fill();
+    }
+    // A cutout at the lobe boundary gives the silhouette air. Vertex UVs
+    // below follow the sphere instead of stretching across box-projection seams.
+    const fleck = mulberry32(551);
+    g.globalCompositeOperation = 'destination-out';
+    for (let i = 0; i < 390; i++) {
+      const x = fleck() * 256, y = fleck() * 256, r = 1 + 4 * fleck();
+      g.beginPath(); g.ellipse(x, y, 1.7 * r, r, fleck() * Math.PI, 0, Math.PI * 2); g.fill();
     }
     TEX.leafDetail = texFromCanvas(c);
   }
@@ -662,7 +723,8 @@ function buildMaterials() {
   MAT.flowerbed = std({ map: TEX.flowerbed, roughness: 0.95 });
   MAT.trunk = std({ map: TEX.trunk, roughness: 0.95 });
   MAT.bark = std({ map: TEX.bark, roughness: 1 });
-  MAT.canopy = std({ vertexColors: true, map: TEX.leafDetail, roughness: 0.9, metalness: 0 });
+  MAT.canopy = std({ vertexColors: true, map: TEX.leafDetail, alphaTest: 0.43, roughness: 0.9 });
+  MAT.canopyDepth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: TEX.leafDetail, alphaTest: 0.43 });
   MAT.frond = std({ map: TEX.frond, alphaTest: 0.32, side: THREE.DoubleSide, roughness: 0.8 });
   MAT.frondDepth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: TEX.frond, alphaTest: 0.32 });
   MAT.shrub = std({ color: 0xffffff, map: TEX.shrub, roughness: 0.88 });
@@ -690,16 +752,39 @@ sky.material.uniforms.hazeAmt = { value: 1 };
 // feeds the SH sky light and the reflections, so the whole city turns to flat, soft rain light.
 sky.material.uniforms.overcast = { value: 0 };
 sky.material.uniforms.cloudColor = { value: new THREE.Color(0.55, 0.58, 0.62) };
-sky.material.fragmentShader = 'uniform vec3 hazeColor;\nuniform float hazeAmt;\nuniform float overcast;\nuniform vec3 cloudColor;\n' + sky.material.fragmentShader.replace(
-  'gl_FragColor = vec4( retColor, 1.0 );',
-  'float hz = 1.0 - smoothstep( -0.03, 0.14, direction.y );\n\t\t\tretColor = mix( retColor, hazeColor, hazeAmt * hz * hz );\n\t\t\tretColor = mix( retColor, cloudColor * ( 0.75 + 0.25 * smoothstep( -0.1, 0.6, direction.y ) ), overcast );\n\t\t\tgl_FragColor = vec4( retColor, 1.0 );');
+// Read the existing seamless ground noise at two cloud-deck scales. Project
+// from a direction, never a screen coordinate: the same banks appear in the
+// camera, the sky-light integral, the glass and the wet-road probe.
+sky.material.uniforms.cloudMap = { value: null };
+sky.material.fragmentShader = `uniform vec3 hazeColor;
+uniform float hazeAmt;
+uniform float overcast;
+uniform vec3 cloudColor;
+uniform sampler2D cloudMap;
+` + sky.material.fragmentShader.replace('gl_FragColor = vec4( retColor, 1.0 );', `
+  float hz = 1.0 - smoothstep(-0.03, 0.15, direction.y);
+  float air = smoothstep(0.005, 0.23, direction.y);
+  vec2 deck = direction.xz * (0.21 / max(0.09, direction.y + 0.055));
+  vec2 gust = mat2(0.64, -0.77, 0.77, 0.64) * deck;
+  float density = texture2D(cloudMap, deck).r * 0.67
+                + texture2D(cloudMap, gust * 3.4 + 0.17).r * 0.25
+                + texture2D(cloudMap, deck * 11.9).r * 0.08;
+  float bank = smoothstep(0.48 - overcast * 0.16, 0.67 - overcast * 0.08, density);
+  float silver = smoothstep(0.54, 0.77, density);
+  float edge = max(0.0, bank - silver);
+  vec3 cloud = cloudColor * mix(1.34, 0.78, silver) + hazeColor * edge * 0.55;
+  vec3 clear = retColor * mix(vec3(1.0), vec3(0.59, 0.80, 1.02), air);
+  clear = mix(clear, cloud, 0.78 * air * bank * (1.0 - sundisk));
+  vec3 grey = cloudColor * (0.78 + 0.27 * air + (density - 0.5) * 0.9);
+  retColor = mix(mix(clear, grey, overcast), hazeColor, hz * hz * hazeAmt * (1.0 - 0.55 * overcast));
+  gl_FragColor = vec4(retColor, 1.0);`);
 const envScene = new THREE.Scene();
 const envSky = new THREE.Mesh(sky.geometry, sky.material);
 envSky.scale.setScalar(10000);
 envScene.add(envSky);
 
 const pmrem = new THREE.PMREMGenerator(renderer);
-let envRT = null;
+let envRT = null, envStamp = 0, envScheduled = 0, rebuildingEnv = false, envWeather;
 
 const sun = new THREE.DirectionalLight(0xffffff, 3);
 sun.castShadow = true;
@@ -798,6 +883,12 @@ let envIntensity = 1;
 
 /** Apply sun elevation (degrees). Drives sky, sun, fog, exposure, environment map and night lighting. */
 function setSunElevation(elev, refreshEnv) {
+  // Reduced-motion toggles change scene motion, not the sky baked for the
+  // same hour and weather. Keep its valid in-flight lighting projection.
+  if (elev !== TIME.elevation || WEATHER.mode !== envWeather) {
+    envStamp++;
+    envWeather = WEATHER.mode;
+  }
   TIME.elevation = elev;
   const phi = (90 - elev) * DEG;
   sunDir.setFromSphericalCoords(1, phi, SUN_AZIMUTH);
@@ -845,17 +936,40 @@ function setSunElevation(elev, refreshEnv) {
 }
 /** Re-bake image-based lighting from the current sky (costly: debounce when dragging the slider). */
 function updateEnvironment() {
-  const old = envRT;
-  envRT = pmrem.fromScene(envScene, 0, 1, 20000);
+  envScheduled = envStamp;
+  if (!rebuildingEnv) void rebuildEnvironment();
+}
+async function rebuildEnvironment() {
+  rebuildingEnv = true;
+  const gl = renderer.getContext();
   try {
-    const sh = LOOK.projectSky(renderer, envScene, { size: 32, far: 30000 });
-    skySH = sh.every((c) => Number.isFinite(c.x + c.y + c.z)) && sh[0].lengthSq() > 0 ? sh : null;
-  } catch { skySH = null; }
-  if (skySH) { LOOK.setSkyLight(skySH, envIntensity); scene.environment = null; assignGlossyEnv(); }
-  else { scene.environment = envRT.texture; assignGlossyEnv(true); } // no float render targets: every surface keeps the cube map
-  setEnvIntensity(envIntensity);
-  if (old) old.dispose();
-  sceneDirty = true;
+    while (shell.running && !gl.isContextLost() && envScheduled === envStamp) {
+      const revision = envScheduled;
+      const current = () => shell.running && !gl.isContextLost() && revision === envStamp;
+      // Keep the last good sky in place until both the new reflection map
+      // and ambient coefficients are available; avoid recompiling twice.
+      let next;
+      try { next = pmrem.fromScene(envScene, 0, 1, 20000); }
+      catch (error) { if (DEBUG && current()) console.error(error); break; }
+      let sh = null;
+      try { sh = await projectSkyReadback(THREE, renderer, envScene, current); } catch {}
+      if (current()) {
+        const old = envRT;
+        envRT = next;
+        skySH = sh?.every((c) => Number.isFinite(c.x + c.y + c.z)) && sh[0].lengthSq() > 0 ? sh : null;
+        if (skySH) { LOOK.setSkyLight(skySH, envIntensity); scene.environment = null; assignGlossyEnv(); }
+        else { scene.environment = envRT.texture; assignGlossyEnv(true); } // WebGL1 uses the same image-based sky
+        setEnvIntensity(envIntensity);
+        if (old) old.dispose();
+        sceneDirty = true;
+        break;
+      }
+      next.dispose();
+      // If input is still moving, its debounce callback requests the next
+      // bake. Otherwise take only the newest queued settings.
+      if (envScheduled === revision) break;
+    }
+  } finally { rebuildingEnv = false; }
 }
 const UPDATE_NIGHT = []; // callbacks(nightAmount 0..1)
 
@@ -970,8 +1084,10 @@ function canopyGeo(lobes, seed, palette, detail = IS_MOBILE ? 1 : 2) {
   const cA = col(palette[0]), cB = col(palette[1]), cC = palette[2] ? col(palette[2]) : null;
   for (const L of lobes) {
     let g = new THREE.IcosahedronGeometry(L[3], detail);
-    g.deleteAttribute('normal'); g.deleteAttribute('uv');
-    g = THREE.BufferGeometryUtils.mergeVertices(g); // shared vertices → smooth, organic shading
+    g.deleteAttribute('normal');
+    g = THREE.BufferGeometryUtils.mergeVertices(g);
+    const uv = g.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 5, uv.getY(i) * 2.5);
     const p = g.attributes.position, n = p.count, colors = new Float32Array(n * 3);
     const off = r() * 10;
     for (let i = 0; i < n; i++) {
@@ -979,7 +1095,7 @@ function canopyGeo(lobes, seed, palette, detail = IS_MOBILE ? 1 : 2) {
       const d = 1 + (NOISE.v2(x * 0.9 + off, z * 0.9 + y * 0.7) - 0.5) * 0.55 + (r() - 0.5) * 0.08;
       p.setXYZ(i, x * d, y * d * L[4], z * d);
       const up = y / len;
-      const k = clamp(0.55 + up * 0.45, 0.35, 1.05) * (0.85 + r() * 0.3);
+      const k = clamp(0.69 + up * 0.45, 0.39, 1.14) * (0.72 + r() * 0.57);
       let c = cA.clone().lerp(cB, clamp(up * 0.6 + r() * 0.4, 0, 1));
       if (cC && up > 0.05 && NOISE.v2(x * 1.7 + off, z * 1.7 - y) > 0.6) c = cC.clone().lerp(cA, r() * 0.2); // blossom clusters
       colors[i * 3] = c.r * k; colors[i * 3 + 1] = c.g * k; colors[i * 3 + 2] = c.b * k;
@@ -1083,7 +1199,8 @@ function buildVegetation() {
 
   TREE_TYPES.forEach((T, i) => {
     addInstances(T.trunk, MAT.bark, VEG.trees[i], { cast: i < 3 });
-    addInstances(worldUV(T.canopy, 1.6), MAT.canopy, VEG.trees[i], { cast: i < 3 });
+    const leaves = addInstances(T.canopy, MAT.canopy, VEG.trees[i], { cast: i < 3 });
+    if (leaves) leaves.customDepthMaterial = MAT.canopyDepth;
   });
 
   // Shrubs: lumpy icospheres, tinted per instance
@@ -1216,7 +1333,9 @@ BUILD.push(['Paving Liberation Road', function buildRoad() {
   signalMats();
 
   // Ground plane (macro-varied dry savanna)
-  const gp = new THREE.PlaneGeometry(9000, 9000, 1, 1); gp.rotateX(-Math.PI / 2);
+  // Clip smaller triangles: a single 9 km quad lost the 3 cm carriageway
+  // depth separation at shallow camera angles on software WebGL.
+  const gp = new THREE.PlaneGeometry(9000, 9000, 40, 40); gp.rotateX(-Math.PI / 2);
   const ground = addMesh(worldUV(gp, 1), MAT.ground, { cast: false });
   ground.name = 'ground';
 
@@ -1381,7 +1500,8 @@ BUILD.push(['Paving Liberation Road', function buildRoad() {
   ]);
   const shelterGlass = box(5.6, 1.8, 0.03, 0, 0.6, 1.05);
   const shelters = [];
-  for (const [z, s] of [[-120, -1], [-112, 1], [150, 1], [140, -1]]) {
+  const stops = [[-120, -1], [-112, 1], [150, 1], [140, -1]];
+  for (const [z, s] of stops) {
     const t = roadTAtZ(z), f = frameAt(C, t);
     shelters.push({ p: f.p.clone().addScaledVector(f.side, s * 11.2).setY(0.18), r: f.theta + (s > 0 ? Math.PI / 2 : -Math.PI / 2) });
   }
@@ -1389,6 +1509,13 @@ BUILD.push(['Paving Liberation Road', function buildRoad() {
   addInstances(shelterGlass, std({ color: col(0x9fb7c0), transparent: true, opacity: 0.35, roughness: 0.05, metalness: 0.2 }), shelters, { cast: false });
 
   /* ---- Overhead direction sign before the junction (southbound) ---- */
+  // Draw arrows as paths so the signs are consistent across system fonts.
+  function arrow(c, x, y, angle, scale = 1) {
+    c.save(); c.translate(x, y); c.rotate(angle); c.scale(scale, scale);
+    c.beginPath(); c.moveTo(-38, -7); c.lineTo(8, -7); c.lineTo(-4, -24);
+    c.lineTo(9, -24); c.lineTo(38, 0); c.lineTo(9, 24); c.lineTo(-4, 24);
+    c.lineTo(8, 7); c.lineTo(-38, 7); c.closePath(); c.fill(); c.restore();
+  }
   (function gantry() {
     const t = roadTAtZ(Zi - 85), f = frameAt(C, t);
     const g = new THREE.Group(); g.position.copy(f.p); g.rotation.y = f.theta;
@@ -1399,9 +1526,11 @@ BUILD.push(['Paving Liberation Road', function buildRoad() {
       c.fillStyle = '#0f5a32'; c.fillRect(0, 0, w, h);
       c.strokeStyle = '#f5f5f0'; c.lineWidth = 8; c.strokeRect(10, 10, w - 20, h - 20);
       c.fillStyle = '#f5f5f0'; c.textBaseline = 'middle'; c.textAlign = 'center';
-      c.font = 'bold 64px Arial, sans-serif'; c.fillText('←   Independence Ave   →', w / 2, 108);
+      c.font = 'bold 72px Arial, sans-serif'; c.fillText('Independence Ave', w / 2, 95, 710);
+      arrow(c, 95, 92, Math.PI); arrow(c, w - 95, 92, 0);
       c.fillRect(60, 162, w - 120, 4);
-      c.font = 'bold 56px Arial, sans-serif'; c.fillText('↑   Liberation Road', w / 2, 236);
+      c.fillText('Liberation Road', w / 2, 236, 710);
+      arrow(c, 95, 232, -Math.PI / 2);
     });
     // faces south-bound drivers (who travel toward local +z), so the panel looks toward -z
     const back = new THREE.Mesh(box(9.8, 3.2, 0.12, -5.4, 5.75, -0.32), MAT.steelDark); back.castShadow = true; g.add(back);
@@ -1447,18 +1576,59 @@ BUILD.push(['Paving Liberation Road', function buildRoad() {
     scene.add(g);
   });
 
-  /* ---- Street-name blades ---- */
-  const blade = (text) => signTexture(512, 96, (c, w, h) => {
-    c.fillStyle = '#0d4f8b'; c.fillRect(0, 0, w, h); c.strokeStyle = '#fff'; c.lineWidth = 5; c.strokeRect(6, 6, w - 12, h - 12);
-    c.fillStyle = '#fff'; c.font = 'bold 54px Arial, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(text, w / 2, h / 2 + 2);
+  // One atlas and two static batches replace the individual street-name
+  // meshes. Give both approaches their own wayfinding; directions are based
+  // on the modelled entrances, not a claim about real street sign positions.
+  const wayfinding = signTexture(512, 512, c => {
+    const text = (name, y, w, h, bg, offset = 0) => {
+      c.fillStyle = bg; c.fillRect(0, y, w, h);
+      c.strokeStyle = '#f8f7ed'; c.lineWidth = 4; c.strokeRect(6, y + 6, w - 12, h - 12);
+      c.fillStyle = '#f8f7ed'; c.font = 'bold 51px Arial, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillText(name, (w + offset) / 2, y + h / 2 + 2, w - 42 - Math.abs(offset));
+    };
+    text('Liberation Road', 0, 512, 96, '#164d80');
+    text('Independence Ave', 102, 512, 96, '#164d80');
+    text('Jubilee House', 204, 512, 96, '#075735', -80);
+    text('Accra Ghana Temple', 306, 512, 96, '#075735', -80);
+    for (const y of [252, 354]) arrow(c, 452, y, 0, 0.73);
+    text('BUS STOP', 408, 400, 96, '#164d80', 80);
+    c.fillRect(29, 425, 52, 58);
+    c.fillStyle = '#164d80'; c.fillRect(33, 436, 44, 23);
+    for (const x of [35, 66]) {
+      c.fillStyle = '#164d80'; c.fillRect(x, 468, 9, 7);
+      c.fillStyle = '#f8f7ed'; c.fillRect(x, 480, 9, 8);
+    }
   });
-  [[Xc + 12, Zi - 22, 'Liberation Road', 0], [Xc - 22, Zi + 12, 'Independence Ave', Math.PI / 2], [roadPoint(roadTAtZ(-300), 12).x, -300, 'Liberation Road', 0]].forEach(([x, z, text, ry]) => {
-    const g = new THREE.Group(); g.position.set(x, 0.18, z); g.rotation.y = ry;
-    const p = new THREE.Mesh(cyl(0.05, 0.05, 3, 8), MAT.paintBlack); p.castShadow = true; g.add(p);
-    const tx = blade(text);
-    for (const s of [1, -1]) { const b = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 0.4), std({ map: tx, roughness: 0.5 })); b.position.set(0, 2.85, s * 0.03); if (s < 0) b.rotation.y = Math.PI; g.add(b); }
-    scene.add(g);
-  });
+  const posts = [], signs = [];
+  function plaque(p, facing, row, w, h, both = false) {
+    const span = row === 4 ? 400 : 512;
+    const mount = g => g.rotateY(facing).translate(p.x, p.y, p.z);
+    const y = 2.4 + h / 2;
+    for (const x of w > 3 ? [-0.96, 0.96] : [0]) posts.push(mount(cyl(0.053, 0.064, y, 8, x)));
+    posts.push(mount(box(w + 0.04, h + 0.04, 0.08, 0, 2.38, 0.08)));
+    for (const face of both ? [1, -1] : [1]) {
+      const g = new THREE.PlaneGeometry(w, h), uv = g.attributes.uv;
+      for (let i = 0; i < uv.count; i++) {
+        uv.setXY(i, (1 + (span - 2) * uv.getX(i)) / 512, 1 - (102 * row + 95 - 94 * uv.getY(i)) / 512);
+      }
+      if (face < 0) g.rotateY(Math.PI);
+      signs.push(mount(g.translate(0, y, 0.08 + 0.048 * face)));
+    }
+  }
+  plaque(new THREE.Vector3(Xc + 12, 0.18, Zi - 22), 0, 0, 2.5, 0.47, true);
+  plaque(new THREE.Vector3(Xc - 22, 0.18, Zi + 12), Math.PI / 2, 1, 2.5, 0.47, true);
+  for (const [z, row] of [[-310, 2], [398, 3]]) {
+    const t = roadTAtZ(z);
+    plaque(roadPoint(t, 11.4, 0.18), frameAt(C, t).theta, row, 3.85, 0.78);
+  }
+  for (const [z, side] of stops) {
+    const t = roadTAtZ(z + 4.4 * side);
+    plaque(roadPoint(t, side * 10.35, 0.18), frameAt(C, t).theta + (side < 0 ? Math.PI : 0), 4, 1.89, 0.47);
+  }
+  addMesh(merge(posts), MAT.steel);
+  const signMat = std({ map: wayfinding, roughness: 0.56, emissive: col(0xffffff), emissiveMap: wayfinding, emissiveIntensity: 0 });
+  addMesh(merge(signs), signMat, { cast: false });
+  NIGHT_EMISSIVE.push({ mat: signMat, base: 0.28 });
 
   /* ---- Median & verge planting ---- */
   const plantAlong = (curve, t0, t1, every, fn) => { const L = curve.getLength(); for (let d = t0 * L; d < t1 * L; d += every) fn(d / L, frameAt(curve, d / L)); };
@@ -2356,49 +2526,158 @@ BUILD.push(['Growing the city around it', function buildCity() {
 const TRAFFIC = { vehicles: [], lanes: [], enabled: true, phase: 0, clock: 0 };
 
 /** Side-profile extrusion → body with vertex colours (white body, dark glass, black tyres). */
+// A single atlas for the entire fleet. Layers, glass seals, grille slats and
+// pressed rims cost pixels here, rather than meshes and draw calls per car.
+function fleetAtlas() {
+  const canvas = makeCanvas(512, 512), c = canvas.getContext('2d');
+  const rect = (fill, x, y, w, h) => { c.fillStyle = fill; c.fillRect(x, y, w, h); };
+  function ramp(y, height, stops) {
+    const g = c.createLinearGradient(0, y, 0, y + height);
+    stops.forEach((v, i) => g.addColorStop(i / (stops.length - 1), v));
+    return g;
+  }
+  rect('#13171b', 0, 0, 512, 512);
+  rect(ramp(8, 110, ['#688091', '#344754', '#202e37', '#101619']), 9, 9, 494, 108);
+  // Reflections: one broad band and a softer patch across each window.
+  for (const x of [45, 320]) {
+    c.fillStyle = '#b6d5e71a'; c.beginPath(); c.moveTo(x, 10); c.lineTo(x + 75, 10);
+    c.lineTo(x - 12, 116); c.lineTo(Math.max(x - 58, 9), 116); c.closePath(); c.fill();
+  }
+  for (let y = 14; y < 118; y += 8) rect('#b2c6c916', 10, y, 492, 1);
+  // Tapered tail lamps, mirrored headlights, upper and lower grille.
+  const tail = ramp(141, 52, ['#7f1517', '#d91814', '#fc3830', '#7b0705']);
+  const head = ramp(271, 60, ['#788d97', '#dceafa', '#faf3df', '#677988']);
+  for (let y = 270; y < 370; y += 8) rect('#4f5357', 13, y, 486, 2);
+  for (let i = 0; i < 2; i++) {
+    c.save(); if (i) { c.translate(512, 0); c.scale(-1, 1); }
+    for (const [y, fill] of [[138, tail], [269, head]]) {
+      c.fillStyle = fill; c.beginPath(); c.moveTo(9, y); c.lineTo(139, y);
+      c.lineTo(125, y + 47); c.lineTo(9, y + 56); c.closePath(); c.fill();
+      rect(y === 138 ? '#ffaf35' : '#f7d484', 10, y + 5, 17, 42);
+      rect('#eee5cf', 29, y + 28, 74, 7);
+      rect('#ffffff91', 34, y + 6, 88, 3);
+    }
+    c.restore();
+  }
+  for (const y of [128, 256]) {
+    rect('#bcc1c4', 136, y + 17, 240, 4);
+    rect('#d4d6d5', 243, y + 13, 26, 12);
+    rect('#626568', 0, y + 72, 512, 3);
+    rect('#080b10', 0, y + 78, 512, 8);
+    rect('#d9d9d3', 186, y + 43, 140, 33);
+    rect('#294376', 190, y + 45, 15, 29);
+    for (const x of [215, 224, 243, 252, 261, 270, 296, 305]) {
+      rect('#353432', x, y + 51, 6, 15);
+      rect('#c1c1c0', x + 2, y + 53, 2, x % 3 ? 4 : 10);
+    }
+  }
+  c.save(); c.translate(64, 448);
+  const disc = (radius, fill) => { c.beginPath(); c.arc(0, 0, radius, 0, Math.PI * 2); c.fillStyle = fill; c.fill(); };
+  disc(62, '#141619'); disc(57, '#26272a'); disc(48, '#161819');
+  disc(40, '#b2b7bb'); disc(36, '#44484a'); disc(29, '#252628');
+  for (let i = 0; i < 10; i++) {
+    c.rotate(Math.PI / 5); rect('#7d878d', -3, 7, 7, 30); rect('#d5d8da', -3, 7, 3, 30);
+  }
+  disc(14, '#70757a'); disc(9, '#c8c9c3'); c.restore();
+  rect('#fff', 170, 394, 332, 106); // untextured fittings
+  return texFromCanvas(canvas);
+}
+
 function vehicleGeo(kind) {
   const P = {
     sedan: { body: [[-2.25, 0.32], [2.25, 0.32], [2.32, 0.72], [2.05, 0.92], [0.95, 1.0], [0.42, 1.4], [-1.0, 1.44], [-1.75, 1.04], [-2.28, 0.96]], glass: [[0.9, 1.0], [0.42, 1.37], [-0.98, 1.41], [-1.66, 1.03]], w: 1.78, wheel: 0.32, wx: 1.42 },
     suv: { body: [[-2.35, 0.4], [2.35, 0.4], [2.42, 0.95], [2.2, 1.12], [1.2, 1.18], [0.85, 1.78], [-2.2, 1.82], [-2.38, 1.6]], glass: [[1.15, 1.18], [0.86, 1.72], [-2.1, 1.76], [-2.3, 1.2]], w: 1.9, wheel: 0.38, wx: 1.5 },
     bus: { body: [[-2.7, 0.42], [2.7, 0.42], [2.78, 1.1], [2.55, 2.25], [-2.7, 2.3]], glass: [[2.5, 1.22], [2.38, 2.08], [-2.62, 2.1], [-2.62, 1.3]], w: 1.98, wheel: 0.36, wx: 1.85 }
   }[kind];
-  const shape = (pts) => { const s = new THREE.Shape(); pts.forEach(([x, y], i) => (i ? s.lineTo(x, y) : s.moveTo(x, y))); s.closePath(); return s; };
-  const body = new THREE.ExtrudeGeometry(shape(P.body), { depth: P.w, bevelEnabled: true, bevelThickness: 0.06, bevelSize: 0.06, bevelSegments: 2 });
-  body.translate(0, 0, -P.w / 2);
-  const glass = new THREE.ExtrudeGeometry(shape(P.glass), { depth: P.w + 0.14, bevelEnabled: false });
-  glass.translate(0, 0, -P.w / 2 - 0.07);
-  const parts = [tint(glass, 0x354551)];
-  // Inset windscreen laid along the actual bonnet-to-roof slope.
-  const [bottom, top] = kind === 'bus' ? P.body.slice(2, 4) : P.body.slice(4, 6);
-  const dx = top[0] - bottom[0], dy = top[1] - bottom[1];
-  const length = Math.hypot(dx, dy);
-  const windscreen = new THREE.BoxGeometry(length * 0.86, 0.025, P.w * 0.9);
-  windscreen.rotateZ(Math.atan2(dy, dx));
-  windscreen.translate((bottom[0] + top[0]) / 2 + 0.085 * dy / length,
-    (bottom[1] + top[1]) / 2 - 0.085 * dx / length, 0);
-  parts.push(tint(windscreen, 0x405662));
-  for (const side of [-1, 1]) {
-    const edge = side * (P.w / 2 + 0.08);
-    const sill = P.glass[0][1], top = P.glass[1][1];
-    for (const x of kind === 'bus' ? [-1.8, -0.8, 0.2, 1.2] : kind === 'suv' ? [-1.4, -0.35] : [-0.38]) {
-      parts.push(tint(box(0.085, top - sill, 0.045, x, sill, edge), 0x1b2024));
+  const bus = kind === 'bus', sedan = kind === 'sedan';
+  const profile = new THREE.Shape();
+  profile.moveTo(...P.body[0]);
+  for (const axle of [-P.wx, P.wx]) {
+    const r = P.wheel + 0.11;
+    profile.lineTo(axle - r, P.body[0][1]);
+    for (let n = 1; n < 6; n++) {
+      const a = n * Math.PI / 6;
+      profile.lineTo(axle - r * Math.cos(a), P.wheel + r * Math.sin(a));
     }
-    parts.push(tint(box(0.22, 0.14, 0.22, P.glass[0][0] - 0.17, sill, edge + side * 0.08), 0x262a30));
+    profile.lineTo(axle + r, P.body[0][1]);
   }
-  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
-    const t = new THREE.CylinderGeometry(P.wheel, P.wheel, 0.26, 16); t.rotateX(Math.PI / 2);
-    t.translate(sx * P.wx, P.wheel, sz * (P.w / 2 - 0.02)); parts.push(tint(t, 0x111111));
-    const h = new THREE.CylinderGeometry(P.wheel * 0.55, P.wheel * 0.55, 0.28, 12); h.rotateX(Math.PI / 2);
-    h.translate(sx * P.wx, P.wheel, sz * (P.w / 2 - 0.02)); parts.push(tint(h, 0x8a8d90));
+  const sill = P.glass[0][1], roof = P.glass[1][1];
+  const inset = y => (bus ? 0.07 : 0.15) * clamp((y - sill) / (roof - sill), 0, 1);
+  const base = bus ? 2 : 4;
+  const rear = sedan ? P.body[7] : bus ? [-2.7,1.1] : [-2.365,1.12];
+  P.body.slice(1, base + 1).forEach(([x, y]) => profile.lineTo(x, y));
+  profile.lineTo(...rear);
+  if (sedan) profile.lineTo(...P.body[8]);
+  const shell = new THREE.Shape();
+  shell.moveTo(...rear);
+  for (const [x, y] of P.body.slice(base, sedan ? 7 : P.body.length)) shell.lineTo(x, y);
+  const extrude = shape => new THREE.ExtrudeGeometry(shape, {
+    depth: P.w, bevelThickness: 0.06, bevelSize: 0.06, bevelSegments: 2,
+  }).translate(0, 0, -P.w / 2);
+  const cabin = extrude(shell);
+  const bp = cabin.attributes.position;
+  for (let i = 0; i < bp.count; i++) {
+    const z = bp.getZ(i);
+    bp.setZ(i, z - Math.sign(z) * (inset(bp.getY(i)) + 0.008));
   }
-  const fx = P.body[1][0] + 0.06, rx = P.body[0][0] - 0.06;
-  for (const sz of [-1, 1]) {
-    parts.push(tint(box(0.06, 0.14, 0.34, fx, P.body[1][1] + 0.3, sz * (P.w / 2 - 0.3)), 0xfff6dc));
-    parts.push(tint(box(0.06, 0.14, 0.3, rx, P.body[0][1] + 0.42, sz * (P.w / 2 - 0.25)), 0x8a0d0d));
+  cabin.computeVertexNormals();
+  const body = merge([extrude(profile), cabin]);
+  const parts = [];
+  function solid(g, color) {
+    const uv = g.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, 0.6, 0.125);
+    parts.push(tint(g, color));
   }
-  if (kind === 'bus') { // trotro: roof rack and a side stripe
-    parts.push(tint(box(4.2, 0.08, 1.7, -0.2, 2.42, 0), 0x2a2a2a));
-    parts.push(tint(box(5.2, 0.18, P.w + 0.14, 0, 1.0, 0), 0xf2c200));
+  function panel(points, strip = 0) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(points.flat(), 3));
+    geo.setIndex([0, 1, 2, 0, 2, 3]);
+    const v = 1 - strip / 4, t = v - 0.008, b = v - 0.24;
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute([0.008, b, 0.992, b, 0.992, t, 0.008, t], 2));
+    parts.push(geo);
+  }
+  function end(sign, x, y, X, Y, strip = 0) {
+    const l = sign * (P.w / 2 - inset(y)), h = sign * (P.w / 2 - inset(Y));
+    panel([[x,y,l], [x,y,-l], [X,Y,-h], [X,Y,h]], strip);
+  }
+  const fx = P.body[1][0] + 0.06;
+  const rx = P.body[0][0] - 0.08;
+  end(1, fx + 0.02, P.body[1][1], P.body[2][0] + 0.08, P.body[2][1], 2);
+  end(-1, rx, P.body[0][1], P.body[P.body.length - 1][0] - 0.08, bus ? 0.96 : sedan ? 0.89 : 1.03, 1);
+  // Offset glazing along the windscreen normals, not the global x axis.
+  const [a, b] = bus ? P.body.slice(2, 4) : P.body.slice(4, 6);
+  const angle = Math.atan2(b[1] - a[1], b[0] - a[0]);
+  const at = f => [lerp(a[0], b[0], f) + 0.078 * Math.sin(angle), lerp(a[1], b[1], f) - 0.078 * Math.cos(angle)];
+  end(1, ...at(0.06), ...at(0.94));
+  if (sedan) end(-1, -1.74, 1.135, -1.08, 1.49);
+  else end(-1, bus ? rx : -2.452, 1.15, bus ? rx : -2.46, bus ? 2.12 : 1.62);
+  for (const s of [-1, 1]) {
+    const edge = s * (P.w / 2 + 0.074);
+    const side = P.glass.map(([x,y]) => [x, y, edge - s * inset(y)]);
+    panel(s > 0 ? [side[3], side[0], side[1], side[2]] : [side[0], side[3], side[2], side[1]]);
+    for (const x of bus ? [-1.8,-0.8,0.2,1.2] : sedan ? [-0.38] : [-1.4,-0.35]) {
+      const u = new THREE.PlaneGeometry(bus ? 0.08 : 0.11, Math.hypot(roof - sill, inset(roof)) - 0.036);
+      u.rotateX(-Math.atan2(inset(roof), roof - sill));
+      if (s < 0) u.rotateY(Math.PI);
+      solid(u.translate(x, (roof + sill) / 2 + 0.016, edge + s * (0.012 - inset(roof) / 2)), 0x12171b);
+    }
+    solid(box(0.17, 0.11, 0.23, P.glass[0][0] - 0.17, sill, edge + s * 0.08), 0x262a30);
+    for (const x of bus ? [0.12, 1.4] : [-1.08, -0.2]) solid(box(0.19, 0.038, 0.03, x, sill - 0.115, edge), 0x505259);
+    for (const x of [-P.wx, P.wx]) {
+      const tyre = new THREE.CylinderGeometry(P.wheel, P.wheel, 0.27, 16, 1, true).rotateX(Math.PI / 2);
+      solid(tyre.translate(x, P.wheel, s * (P.w / 2 - 0.05)), 0x131417);
+      const hub = new THREE.CircleGeometry(P.wheel, 16);
+      const uv = hub.attributes.uv;
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, 0.006 + 0.238 * uv.getX(i), 0.006 + 0.238 * uv.getY(i));
+      if (s < 0) hub.rotateY(Math.PI);
+      parts.push(hub.translate(x, P.wheel, edge + s * 0.011));
+    }
+  }
+  solid(box(P.wx * 2 + 0.44, 0.4, P.w - 0.32, 0, 0.18, 0), 0x19191a);
+  if (bus) {
+    for (const s of [-1,1]) solid(box(4.4, 0.08, 0.05, -0.2, 2.36, s * 0.8), 0x393c3b);
+    for (const x of [-2.2, 0, 1.8]) solid(box(0.08, 0.05, 1.7, x, 2.43, 0), 0x464747);
+    solid(box(5.35, 0.13, P.w + 0.14, 0, 0.95, 0), 0xffb100);
   }
   const g = merge(parts);
   return { geo: tint(body, 0xffffff), trim: g, len: P.body[1][0] - P.body[0][0], front: fx, radius: P.w * 0.48 };
@@ -2406,7 +2685,7 @@ function vehicleGeo(kind) {
 
 BUILD.push(['Starting the traffic', function buildTraffic() {
   const kinds = { sedan: vehicleGeo('sedan'), suv: vehicleGeo('suv'), bus: vehicleGeo('bus') };
-  const paintMat = std({ vertexColors: true, metalness: 0.55, roughness: 0.32 });
+  const paintMat = std({ vertexColors: true, metalness: 0.36, roughness: 0.29 });
   const palette = [0xf4f4f2, 0xe9e9e6, 0x1b1c1e, 0xb8bcc0, 0x8c9196, 0x7b1e1e, 0x1e3a6b, 0xf2c200, 0xd35400, 0x2f4f3a, 0xf4f4f2, 0x9aa0a6];
 
   /* ---- lanes ---- */
@@ -2433,8 +2712,13 @@ BUILD.push(['Starting the traffic', function buildTraffic() {
       lane.list.push(v); TRAFFIC.vehicles.push(v);
     }
   });
-  const meshes = {}, trims = {};
-  const trimMat = std({ vertexColors: true, metalness: 0.28, roughness: 0.38 });
+  const meshes = {}, trims = {}, shadows = {};
+  // Share the vehicle transforms; contact shadows do not need CPU updates.
+  const shade = new THREE.MeshBasicMaterial({
+    map: TEX.glow, color: 0x080909, opacity: 0.91, transparent: true, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -1,
+  });
+  const trimMat = std({ map: fleetAtlas(), vertexColors: true, metalness: 0.25, roughness: 0.31 });
   for (const k of Object.keys(kinds)) {
     const im = new THREE.InstancedMesh(kinds[k].geo, paintMat, Math.max(1, count[k]));
     im.castShadow = true; im.receiveShadow = true; im.frustumCulled = false;
@@ -2442,8 +2726,15 @@ BUILD.push(['Starting the traffic', function buildTraffic() {
     for (let i = 0; i < count[k]; i++) im.setColorAt(i, col(0xffffff));
     const trim = new THREE.InstancedMesh(kinds[k].trim, trimMat, im.count);
     trim.instanceMatrix = im.instanceMatrix;
+    // The shared r128 depth override can otherwise reuse instanceColor
+    // for an uncoloured batch and throw when the overhead camera moves.
+    im.userData.noPrepass = true;
     trim.frustumCulled = false; trim.receiveShadow = true;
-    scene.add(im, trim); meshes[k] = im; trims[k] = trim;
+    const shadow = new THREE.InstancedMesh(
+      new THREE.PlaneGeometry(kinds[k].len * 2.1, 4.9).rotateX(-Math.PI / 2).translate(0, 0.015, 0), shade, im.count);
+    shadow.instanceMatrix = im.instanceMatrix;
+    shadow.frustumCulled = false;
+    scene.add(im, trim, shadow); meshes[k] = im; trims[k] = trim; shadows[k] = shadow;
   }
   TRAFFIC.vehicles.forEach((v) => meshes[v.kind].setColorAt(v.idx, col(v.color)));
   Object.values(meshes).forEach((m) => { if (m.instanceColor) m.instanceColor.needsUpdate = true; });
@@ -2455,7 +2746,7 @@ BUILD.push(['Starting the traffic', function buildTraffic() {
   addInstances(kinds.suv.geo, paintMat, parked.suv);
   addInstances(kinds.sedan.geo, paintMat, parked.sedan);
   for (const k of ['suv', 'sedan']) {
-    addInstances(kinds[k].trim, trimMat, parked[k].map(item => ({ ...item, c: 0xffffff })));
+    addInstances(kinds[k].trim, trimMat, parked[k].map(({ p, r }) => ({ p, r })));
   }
 
   /* ---- head / tail light glows (after dark) ---- */
@@ -2471,7 +2762,7 @@ BUILD.push(['Starting the traffic', function buildTraffic() {
   const headPts = new THREE.Points(headGeo, headMat), tailPts = new THREE.Points(tailGeo, tailMat);
   headPts.frustumCulled = tailPts.frustumCulled = false;
   scene.add(headPts, tailPts);
-  TRAFFIC.meshes = [...Object.values(meshes), ...Object.values(trims)]; TRAFFIC.lights = [headPts, tailPts];
+  TRAFFIC.meshes = [...Object.values(meshes), ...Object.values(trims), ...Object.values(shadows)]; TRAFFIC.lights = [headPts, tailPts];
   UPDATE_NIGHT.push((n) => { headMat.opacity = n * 0.95; runningLights = n * 0.42; });
 
   /* ---- signal cycle: NS green 22 s · amber 3 s · all-red 3 s · EW green 16 s · amber 3 s · all-red 3 s ---- */
@@ -2901,8 +3192,14 @@ MINI.c.addEventListener('click', (e) => {
 
 /* ---------------- light & toggles ---------------- */
 let envTimer = null;
+renderer.domElement.addEventListener('webglcontextlost', () => {
+  clearTimeout(envTimer);
+  // Stop controls and audio even when a background tab has no animation frame.
+  driveMode?.stop(true);
+}, { once: true });
 function todName(e) { return e >= 35 ? 'Midday' : e >= 16 ? 'Afternoon' : e >= 2 ? 'Golden hour' : e >= -1 ? 'Sunset' : 'Dusk'; }
 function applyTime(e, immediateEnv) {
+  clearTimeout(envTimer);
   setSunElevation(e, !!immediateEnv);
   $('todVal').textContent = todName(e);
   $('sunSlider').value = e;
@@ -2910,10 +3207,13 @@ function applyTime(e, immediateEnv) {
     const active = Math.abs(+b.dataset.elev - e) < 0.6;
     b.classList.toggle('on', active); b.setAttribute('aria-pressed', active);
   });
-  if (!immediateEnv) { clearTimeout(envTimer); envTimer = setTimeout(updateEnvironment, 200); }
+  if (!immediateEnv) envTimer = setTimeout(updateEnvironment, 200);
 }
 document.querySelectorAll('#tod [data-elev]').forEach((b) => b.addEventListener('click', () => applyTime(+b.dataset.elev, true)));
+let weatherSelected = false;
 function applyWeather(mode) {
+  weatherSelected = true;
+  clearTimeout(envTimer);
   if (!['dry', 'wet', 'rain'].includes(mode)) mode = 'dry';
   if (mode !== 'dry' && !weatherCompiled) {
     weatherCompiled = true; LOOK.enable({ weather: true });
@@ -2938,7 +3238,7 @@ function hideHint() { if (hintGone) return; hintGone = true; $('hint').style.opa
 setTimeout(hideHint, 7000);
 
 window.addEventListener('keydown', (e) => {
-  if (driveMode?.active || $('drivePick').open || e.altKey || e.metaKey || e.ctrlKey) return;
+  if (!shell.running || driveMode?.active || $('drivePick').open || e.altKey || e.metaKey || e.ctrlKey) return;
   if (e.key === 'Escape') {
     if ($('views').open) { $('views').open = false; $('views').querySelector('summary').focus(); }
     else if ($('sceneSettings').open) { $('sceneSettings').open = false; $('sceneSettings').querySelector('summary').focus(); }
@@ -2967,7 +3267,9 @@ async function buildStages(entries) {
 shell.progress('Preparing roads and landmarks…');
 await nextFrame();
 if (!shell.running) return;
-buildTextures(); buildMaterials(); buildTreeTypes();
+await buildTextures();
+if (!shell.running) return;
+buildMaterials(); buildTreeTypes();
 await buildStages(BUILD.slice(0, 3));
 if (!shell.running) return;
 defineViews();
@@ -2986,6 +3288,7 @@ updateShadowCamera();
 cullInstances();
 renderer.render(scene, camera);
 updateLabels(); drawMini();
+sceneDirty = false; // the current camera was just drawn
 shell.ready();
 window.__ready = true;
 // ?debug exposes the renderer for reproducible benchmarks (cv/docs/realism-frontier-v3/bench).
@@ -2995,12 +3298,16 @@ let lastFrame, total = 0, tick = 0, lastShadow = -Infinity;
 const budget = resolutionBudget(renderer.getPixelRatio(), ratio => renderer.setPixelRatio(ratio));
 
 controls.addEventListener('change', () => { sceneDirty = true; });
-document.querySelector('[data-scene-controls]').addEventListener('click', () => { sceneDirty = true; });
+document.querySelector('[data-scene-controls]').addEventListener('click', (event) => {
+  // Opening an HTML disclosure changes no
+  // 3D state; a redundant draw here could hold up input and the reveal.
+  if (!event.target.closest?.('summary')) sceneDirty = true;
+});
 $('sunSlider').addEventListener('input', () => { sceneDirty = true; });
 let cityReady = false, knownChildren = -1;
 shell.reducedMotion.addEventListener?.('change', () => { setSunElevation(TIME.elevation, false); sceneDirty = true; });
 function loop(now) {
-  if (!shell.running) { driveMode?.stop(); return; }
+  if (!shell.running) { driveMode?.stop(true); return; }
   requestAnimationFrame(loop);
   const raw = lastFrame === undefined ? 0 : (now - lastFrame) / 1000;
   lastFrame = now;
@@ -3050,17 +3357,22 @@ function loop(now) {
     }
     if (PROBE.ready) LOOK.setProbe(PROBE.texture, PROBE.eye);
   } else if (LOOK.uniforms.pkmProbeOn.value) LOOK.setProbe(null);
+  // A pixel-ratio change clears the canvas. Paint into the new buffer this frame.
+  budget(raw);
   if (IS_MOBILE) renderer.render(scene, camera); else PREPASS.render(scene, camera, animated ? raw * 1000 : 0);
   tick++;
   if (!driving && (tick % 3 === 0 || sceneDirty)) updateLabels();
   if ((driving || innerWidth > 900) && (tick % 4 === 0 || sceneDirty)) drawMini();
   sceneDirty = false;
-  budget(raw);
 }
 requestAnimationFrame(loop);
 
 const detailReady = (async () => {
+  // If a warm cache makes construction finish early, don't let the
+  // optional detail work and lighting readback block the first reveal.
+  await shell.revealed;
   await nextFrame();
+  if (!shell.running) return;
   await buildStages(BUILD.slice(3));
   if (!shell.running) return;
   await nextFrame();
@@ -3085,13 +3397,15 @@ const detailReady = (async () => {
     material.opacity = night; glows.visible = night > 0.01;
     poolMaterial.opacity = night * 0.32; pools.visible = night > 0.01;
   });
-  applyTime(TIME.elevation, true);
+  // A direct weather link needs only one sky bake, not dry and then
+  // wet. Never overwrite a choice the visitor made as details streamed.
   const askedWeather = new URLSearchParams(location.search).get('weather');
-  if (askedWeather) applyWeather(askedWeather);
+  if (askedWeather && !weatherSelected) applyWeather(askedWeather);
+  else applyTime(TIME.elevation, true);
   cityReady = true;
   void bakeCityVisibility();
   // Warm the driving code while the visitor looks around, so Drive opens without a wait.
-  const warmDrive = () => { if (!navigator.connection?.saveData) import('./drive-mode.js?v=17').catch(() => {}); };
+  const warmDrive = () => { if (!navigator.connection?.saveData) import('./drive-mode.js?v=19').catch(() => {}); };
   for (const event of ['pointerenter', 'focus']) $('takeWheel').addEventListener(event, warmDrive, { once: true });
   sceneDirty = true;
 })();
@@ -3106,7 +3420,7 @@ async function openDrive(auto = false) {
   button.textContent = 'Opening…';
   loadingDrive = true;
   try {
-    const { mountDrive } = await import('./drive-mode.js?v=17');
+    const { mountDrive } = await import('./drive-mode.js?v=19');
     await detailReady;
     if (!shell.running) return;
     driveMode ??= mountDrive({

@@ -1,5 +1,5 @@
-import * as drive from '/l200/pkm-drive.js?v=16';
-import { createRoadSurface, trafficContact } from './motion.js?v=2';
+import * as drive from '/l200/pkm-drive.js?v=18';
+import { createRoadSurface, trafficContact } from './motion.js?v=3';
 
 export function mountDrive({ THREE, scene, camera, renderer, controls, ROAD, roadXAt, JUB, TMP, jw, colliders, gates, traffic, params, stopTour }) {
   const $ = (id) => document.getElementById(id);
@@ -28,6 +28,10 @@ export function mountDrive({ THREE, scene, camera, renderer, controls, ROAD, roa
   }
 
   const audio = new drive.VehicleAudio();
+  let disposed = false;
+  // A queued/pending unlock must never reopen audio on a failed, static page.
+  const unlockAudio = audio.unlock.bind(audio);
+  audio.unlock = () => disposed ? Promise.resolve(false) : unlockAudio();
   audio.setMuted(store.get('pkm.drive.muted', false));
   const vehicles = {};
   let ctrl, hud, bar, active = false, last = 0, statusTimer, place = 'Liberation Road';
@@ -38,6 +42,11 @@ export function mountDrive({ THREE, scene, camera, renderer, controls, ROAD, roa
   const bounds = { minX: -470, maxX: 640, minZ: -880, maxZ: 880 };
   const circles = colliders.filter((item) => item.r);
   const boxes = colliders.filter((item) => !item.r);
+  // The temple parking area used to draw cars without solid footprints.
+  for (const { x, z, r } of TMP.parked ?? []) {
+    boxes.push({ x, z, hx: 2.4, hz: 1, rot: -r, kind: 'vehicle' });
+  }
+  let elapsed = 0;
   const contact = createRoadSurface(ROAD, roadXAt, JUB.terrace);
   const neighbours = [];
   const env = {
@@ -174,11 +183,14 @@ export function mountDrive({ THREE, scene, camera, renderer, controls, ROAD, roa
     for (const v of Object.values(vehicles)) scene.remove(v.root);
     const vehicle = getVehicle(carId);
     scene.add(vehicle.root);
-    const carR = vehicle.spec.width * 0.48, carHalf = vehicle.dims.length * 0.5 - carR;
+    const carR = vehicle.spec.width * 0.5, carHalf = vehicle.dims.length * 0.5 + 0.09 - carR;
     const staticCollision = drive.makeCollider({ bounds, circles, boxes, carR, carHalf });
-    env.collide = (x, z, yaw) => {
-      const ground = staticCollision(x, z, yaw);
-      const moving = trafficContact(neighbours, x, z, yaw, carHalf, carR);
+    const centre = (vehicle.spec.front + vehicle.spec.rear) * 0.5;
+    env.collide = (x, z, yaw, prevX = x, prevZ = z, dt = 0) => {
+      elapsed += dt;
+      const ox = Math.sin(yaw) * centre, oz = Math.cos(yaw) * centre;
+      const ground = staticCollision(x + ox, z + oz, yaw, prevX + ox, prevZ + oz);
+      const moving = trafficContact(neighbours, x + ox, z + oz, yaw, carHalf, carR, prevX + ox, prevZ + oz, dt, elapsed);
       return moving && (!ground || moving.depth > ground.depth) ? moving : ground;
     };
     neighbours.length = 0;
@@ -218,6 +230,8 @@ export function mountDrive({ THREE, scene, camera, renderer, controls, ROAD, roa
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     if (document.body.dataset.sceneState !== 'ready') return;
     await drive.veil(() => {
+      // Losing graphics during the fade must not start a hidden car or engine.
+      if (document.body.dataset.sceneState !== 'ready') return;
       try {
         start(spawn);
         showStatus(drive.DRIVE_HINT[matchMedia('(pointer: coarse)').matches ? 'coarse' : 'fine']);
@@ -227,8 +241,20 @@ export function mountDrive({ THREE, scene, camera, renderer, controls, ROAD, roa
       }
     });
   }
-  function stop() {
-    if (active) void drive.veil(finish);
+  function stop(immediate = false) {
+    if (disposed) return;
+    if (!immediate) {
+      if (active) void drive.veil(finish);
+      return;
+    }
+    // The terminal fallback only comes back via reload. Retire even a
+    // pre-unlocked, not-yet-started engine's Web Audio graph.
+    disposed = true;
+    try { finish(); } finally {
+      const context = audio.ctx;
+      audio.ctx = null;
+      if (context && context.state !== 'closed') void context.close().catch(() => {});
+    }
   }
   function finish() {
     if (!active) return;
@@ -246,7 +272,7 @@ export function mountDrive({ THREE, scene, camera, renderer, controls, ROAD, roa
     controls.enabled = true;
     controls.update();
     showStatus('');
-    $('takeWheel').focus({ preventScroll: true });
+    if (document.body.dataset.sceneState === 'ready') $('takeWheel').focus({ preventScroll: true });
   }
   function onEvent(type) {
     if (type === 'camera' || type === 'lights' || type === 'direction') bar?.sync();
@@ -262,6 +288,7 @@ export function mountDrive({ THREE, scene, camera, renderer, controls, ROAD, roa
     get position() { return active ? ctrl.vehicle.root.position : null; },
     stop,
     open(auto) {
+      if (disposed) return;
       if (auto) return startAfterPaint(params.get('at') === 'temple' ? spots.temple() : spots.road());
       showStatus('');
       renderPicker();
@@ -280,6 +307,7 @@ export function mountDrive({ THREE, scene, camera, renderer, controls, ROAD, roa
         const dx = car.display.x - ctrl.dyn.x, dz = car.display.z - ctrl.dyn.z;
         if (dx * dx + dz * dz < 20 ** 2) neighbours.push(car);
       }
+      elapsed = -ctrl.accumulator;
       ctrl.update(dt);
       const position = ctrl.vehicle.root.position;
       const nearJubilee = Math.abs(position.z + 345) < 65 && position.x > 17;

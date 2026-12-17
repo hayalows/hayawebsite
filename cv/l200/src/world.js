@@ -65,7 +65,7 @@ export function buildShowroom({ THREE, quality, reflections, reducedMotion = fal
   const clickables = [];
   // polished concrete: warm grey, large soft mottling, saw-cut joints every 2.5 m
   const floorTex = tex(512, 512, (x, w, h) => {
-    x.fillStyle = '#45413d'; x.fillRect(0, 0, w, h);
+    x.fillStyle = '#393836'; x.fillRect(0, 0, w, h);
     const R = rng(3);
     for (let i = 0; i < 70; i++) {
       const cx = R() * w, cy = R() * h, r = 30 + R() * 110, gr = x.createRadialGradient(cx, cy, 0, cx, cy, r);
@@ -76,28 +76,55 @@ export function buildShowroom({ THREE, quality, reflections, reducedMotion = fal
     x.strokeStyle = 'rgba(18,16,15,.85)'; x.lineWidth = 2; x.strokeRect(1, 1, w - 2, h - 2);
   });
   floorTex.wrapS = floorTex.wrapT = THREE.RepeatWrapping; floorTex.repeat.set(16, 16);
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshPhysicalMaterial({ map: floorTex, bumpMap: floorTex, bumpScale: 0.0015, roughness: 0.42, metalness: 0, clearcoat: 0.5, clearcoatRoughness: 0.22 }));
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshPhysicalMaterial({ map: floorTex, bumpMap: floorTex, bumpScale: 0.0019, roughness: 0.66, metalness: 0, clearcoat: 0.1, clearcoatRoughness: 0.5 }));
   floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; g.add(floor);
   let mirror = null;
   if (reflections) {
-    // a soft, darkened mirror added on top of the concrete: the car stands in its own reflection
-    const shader = { ...Reflector.ReflectorShader, fragmentShader: Reflector.ReflectorShader.fragmentShader.replace('gl_FragColor = vec4( blendOverlay( base.rgb, color ), 1.0 );', 'gl_FragColor = vec4( base.rgb * color, 1.0 );') };
-    mirror = new Reflector(new THREE.PlaneGeometry(40, 40), { textureWidth: 512, textureHeight: 512, multisample: 0, color: 0x262626, shader, clipBias: 0.003 });
-    mirror.material.transparent = true; mirror.material.blending = THREE.AdditiveBlending; mirror.material.depthWrite = false;
-    mirror.rotation.x = -Math.PI / 2; mirror.position.y = 0.002; mirror.renderOrder = 1; g.add(mirror);
+    // Put the original single reflection pass on the turntable itself. The old plane was
+    // buried 10 cm underneath the car, so only the distant tile floor could see the reflection.
+    // A three-tap vertical blur suggests brushed clear coat without a second render target.
+    const shader = {
+      ...Reflector.ReflectorShader,
+      fragmentShader: `
+        uniform sampler2D tDiffuse;
+        varying vec4 vUv;
+        void main() {
+          vec2 p = vUv.xy / vUv.w, dy = vec2(0., 1.6 / 512.);
+          vec3 reflection = texture2D(tDiffuse, p).rgb * 0.5
+            + (texture2D(tDiffuse, p + dy).rgb + texture2D(tDiffuse, p - dy).rgb) * 0.25;
+          gl_FragColor = vec4(reflection, 0.23);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
+    };
+    mirror = new Reflector(new THREE.CircleGeometry(4.18, 96), { textureWidth: 512, textureHeight: 512, multisample: 0, shader, clipBias: 0.003 });
+    mirror.material.transparent = true; mirror.material.depthWrite = false;
+    mirror.rotation.x = -Math.PI / 2; mirror.position.y = 0.102; mirror.renderOrder = 1; g.add(mirror);
   }
-  const wallM = new THREE.MeshStandardMaterial({ color: '#2d2a27', roughness: 0.9 });
+  // Shallow, warm coves give each wall a horizon, even on the light engine without a fill lamp.
+  const wallM = new THREE.MeshStandardMaterial({ color: '#2d2a27', roughness: 0.9, emissive: '#191a1d', emissiveIntensity: 0.55 });
   const frameM = new THREE.MeshStandardMaterial({ color: '#141312', roughness: 0.6, metalness: 0.4 });
   const box = (w, h, d, x, y, z, m, parent = g) => { const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); o.position.set(x, y, z); o.receiveShadow = true; parent.add(o); return o; };
   box(40, 10, 0.4, 0, 5, -14, wallM); box(0.4, 10, 40, -16, 5, 0, wallM); box(0.4, 10, 40, 16, 5, 0, wallM); box(40, 10, 0.4, 0, 5, 16, wallM);
   box(40, 0.3, 40, 0, 9.6, 0, new THREE.MeshStandardMaterial({ color: '#0e0d0c', roughness: 1 }));
   // a shadow gap where walls meet the floor reads as real architecture
   for (const [w, d, x, z] of [[40, 0.06, 0, -13.79], [0.06, 40, -15.79, 0], [0.06, 40, 15.79, 0]]) box(w, 0.12, d, x, 0.06, z, frameM);
+  const coveM = new THREE.MeshStandardMaterial({ color: '#000', emissive: '#ebcea0', emissiveIntensity: 0.6 });
+  for (const side of [-1, 1]) {
+    box(0.08, 0.024, 30, side * 15.7, 0.18, 1, coveM);
+    for (let i = -12; i <= 15; i += 3) {
+      if (side < 0 && i >= -6 && i <= 9) continue; // keep reveals behind the artwork
+      box(0.036, 9.2, 0.028, side * 15.788, 4.7, i, frameM);
+    }
+  }
+  box(31.5, 0.024, 0.08, 0, 0.18, 15.7, coveM);
+  box(31.5, 0.024, 0.08, 0, 0.18, -13.54, coveM);
   // oak slat feature wall
   const oak = new THREE.MeshStandardMaterial({ color: '#7a5636', roughness: 0.55 });
-  const slats = new THREE.InstancedMesh(new THREE.BoxGeometry(0.09, 7.6, 0.12), oak, 120);
+  const slats = new THREE.InstancedMesh(new THREE.BoxGeometry(0.09, 7.6, 0.12), oak, 154);
   const mtx = new THREE.Matrix4();
-  for (let i = 0; i < 120; i++) { mtx.makeTranslation(-11.9 + i * 0.2, 3.8, -13.72); slats.setMatrixAt(i, mtx); }
+  for (let i = 0; i < 154; i++) { mtx.makeTranslation(-15.3 + i * 0.2, 3.8, -13.72); slats.setMatrixAt(i, mtx); }
   slats.receiveShadow = true; g.add(slats);
   // backlit PKM sign with your name
   const signTex = tex(1600, 560, (x, w, h) => {
@@ -106,10 +133,16 @@ export function buildShowroom({ THREE, quality, reflections, reducedMotion = fal
     x.fillText('PKM', w / 2, h * 0.42);
     x.font = `500 44px ${FONT}`; if ('letterSpacing' in x) x.letterSpacing = '6px'; x.fillText('PAPA KOJO MENSAH   /   KUMASI', w / 2, h * 0.86);
   }, false);
-  const SIGN_X = -7.5, SIGN_Y = 5.5;
+  const SIGN_X = -9.8, SIGN_Y = 4.65;
   const signM = new THREE.MeshStandardMaterial({ color: '#000', emissive: '#F2E6CF', emissiveMap: signTex, emissiveIntensity: 2.4, transparent: true, alphaMap: signTex, roughness: 1 });
-  const sign = new THREE.Mesh(new THREE.PlaneGeometry(9.6, 3.36), signM); sign.position.set(SIGN_X, SIGN_Y, -13.55); sign.userData.click = 'sign'; g.add(sign); clickables.push(sign);
-  const halo = new THREE.Mesh(new THREE.PlaneGeometry(11, 4.2), new THREE.MeshBasicMaterial({ color: '#BBA783', transparent: true, opacity: 0.07, depthWrite: false })); halo.position.set(SIGN_X, SIGN_Y, -13.62); g.add(halo);
+  const sign = new THREE.Mesh(new THREE.PlaneGeometry(7.5, 2.625), signM); sign.position.set(SIGN_X, SIGN_Y, -13.55); sign.userData.click = 'sign'; g.add(sign); clickables.push(sign);
+  // A soft edge rather than a translucent rectangle across the full slat wall.
+  const glowTex = tex(128, 128, (x, w, h) => {
+    const gr = x.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
+    gr.addColorStop(0, '#fff'); gr.addColorStop(0.4, 'rgba(255,255,255,.45)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    x.fillStyle = gr; x.fillRect(0, 0, w, h);
+  }, false);
+  const halo = new THREE.Mesh(new THREE.PlaneGeometry(10.6, 4.6), new THREE.MeshBasicMaterial({ color: '#eecaa3', map: glowTex, transparent: true, opacity: 0.17, depthWrite: false })); halo.position.set(SIGN_X, SIGN_Y, -13.62); g.add(halo);
   // A band of light sweeps across the letters now and then. A tiny shader keeps the letter mask
   // fixed while the band moves (r128 would otherwise move every texture on the material together).
   const sweepM = new THREE.ShaderMaterial({
@@ -119,7 +152,7 @@ export function buildShowroom({ THREE, quality, reflections, reducedMotion = fal
       + 'void main() { float band = exp(-pow((vUv.x - uPos + (vUv.y - 0.5) * 0.18) * 7.0, 2.0)); gl_FragColor = vec4(uColor * texture2D(uSign, vUv).a * band * uStrength, 1.0); }',
     transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
   });
-  const sweep = new THREE.Mesh(new THREE.PlaneGeometry(9.6, 3.36), sweepM); sweep.position.set(SIGN_X, SIGN_Y, -13.53); g.add(sweep); // stays in the scene at zero strength so its shader compiles with the rest
+  const sweep = new THREE.Mesh(new THREE.PlaneGeometry(7.5, 2.625), sweepM); sweep.position.set(SIGN_X, SIGN_Y, -13.53); g.add(sweep); // stays in the scene at zero strength so its shader compiles with the rest
   // Overhead softbox: the single most important light for paint. A diffuser in a dark frame.
   const softM = new THREE.MeshStandardMaterial({ color: '#000', emissive: '#fff8ee', emissiveIntensity: 1.6, roughness: 1 });
   const soft = new THREE.Mesh(new THREE.PlaneGeometry(9.2, 3.8), softM); soft.rotation.x = Math.PI / 2; soft.position.set(0, 8.6, 0.3); g.add(soft);
@@ -137,10 +170,10 @@ export function buildShowroom({ THREE, quality, reflections, reducedMotion = fal
   }
   // turntable
   const table = new THREE.Group(); g.add(table);
-  const disc = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 4.25, 0.1, 96), new THREE.MeshPhysicalMaterial({ color: '#2c2d2f', roughness: 0.3, metalness: 0.5, clearcoat: 0.8, clearcoatRoughness: 0.12 }));
+  const disc = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 4.25, 0.1, 96), new THREE.MeshPhysicalMaterial({ color: '#26282a', roughness: 0.55, metalness: 0.32, clearcoat: 0.12, clearcoatRoughness: 0.48 }));
   disc.position.y = 0.05; disc.receiveShadow = true; table.add(disc);
   const ledM = new THREE.MeshStandardMaterial({ color: '#000', emissive: '#E3C48E', emissiveIntensity: 1.6 });
-  const led = new THREE.Mesh(new THREE.TorusGeometry(4.26, 0.018, 6, 160), ledM);
+  const led = new THREE.Mesh(new THREE.TorusGeometry(4.26, 0.009, 6, 160), ledM);
   led.rotation.x = Math.PI / 2; led.position.y = 0.06; table.add(led);
   // the plant (a nod to the portfolio's "watering the plants")
   const plant = new THREE.Group(); plant.position.set(9.5, 0, -11); g.add(plant);
@@ -216,12 +249,7 @@ export function buildShowroom({ THREE, quality, reflections, reducedMotion = fal
   let rim = null, fill = null, signGlow = null, wash = null;
   if (!reflections) {
     // The sign's warm spill on the oak, as an additive wash instead of a point light.
-    const washTex = texture(THREE, 128, 128, (x, w, h) => {
-      const gr = x.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
-      gr.addColorStop(0, '#fff'); gr.addColorStop(0.4, 'rgba(255,255,255,.45)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
-      x.fillStyle = gr; x.fillRect(0, 0, w, h);
-    }, false);
-    wash = new THREE.Mesh(new THREE.PlaneGeometry(15, 9), new THREE.MeshBasicMaterial({ color: '#ffb877', map: washTex, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
+    wash = new THREE.Mesh(new THREE.PlaneGeometry(15, 9), new THREE.MeshBasicMaterial({ color: '#ffb877', map: glowTex, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
     wash.position.set(SIGN_X, SIGN_Y - 0.6, -13.64); g.add(wash);
   } else {
     rim = new THREE.SpotLight(0xdfe8ff, 70, 30, 0.7, 0.8, 1.5); rim.position.set(-6, 7, -7); lights.add(rim, rim.target);
@@ -253,8 +281,16 @@ export function buildShowroom({ THREE, quality, reflections, reducedMotion = fal
     const flag = (w, h, x, y, z, c, i) => { const f = new THREE.Mesh(new THREE.PlaneGeometry(w, h), em(c, i)); f.position.set(x, y, z); f.lookAt(0, 0.9, 0); s.add(f); };
     flag(4.2, 2.6, -6, 7, -7, sunset ? '#ff9a5a' : night ? '#8ea4e8' : '#dfe8ff', night ? 5 : 7.5);
     flag(5, 3, 7, 4, 8, '#ffe6c8', night ? 0.9 : 3.2);
+    // Studio flags reflected at beltline and axle level. The extra panels exist only in the
+    // one-time light probe. They cost no per-frame draw calls or additional lighting shaders.
+    for (const side of [-1, 1]) {
+      flag(6.5, 1.4, side * 6.8, 0.65, -7.7, sunset ? '#ffd9a8' : '#ecf7ff', night ? 0.65 : 3.8);
+      flag(2.45, 3.65, side * 7.8, 1.1, 0, '#ffe4c2', night ? 0.45 : 1.4);
+      flag(1.15, 4, side * 3.6, 1.55, 6.9, '#e9f3ff', night ? 0.75 : 2.8);
+    }
+    flag(6, 1.7, 0, 1.1, 9, '#ffedd9', night ? 0.25 : 1.4);
     const wl = new THREE.Mesh(new THREE.BoxGeometry(32, 10, 30), em('#2d2a27', night ? 0.15 : 0.45)); wl.material.side = THREE.BackSide; wl.position.set(0, 5, 1); s.add(wl);
-    const fl = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), em('#45413d', night ? 0.2 : 0.55)); fl.rotation.x = -Math.PI / 2; fl.position.y = 0.01; s.add(fl);
+    const fl = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), em('#45413d', night ? 0.2 : 0.55)); fl.rotation.x = -Math.PI / 2; fl.position.y = -1.0; s.add(fl);
     return s;
   }
 
@@ -280,7 +316,7 @@ export function buildShowroom({ THREE, quality, reflections, reducedMotion = fal
     rim?.color.set(sunset ? '#ff9a5a' : night ? '#8ea4e8' : '#dfe8ff');
     softM.emissive.set(sunset ? '#ffdcb4' : night ? '#c3d2ff' : '#fff8ee'); sideM.emissive.set(sunset ? '#ffc79a' : '#f4efe6');
     Object.assign(base, {
-      key: night ? 14 : sunset ? 34 : 40, rim: night ? 55 : 70, fill: night ? 6 : 30, hemi: night ? 0.18 : 0.5,
+      key: night ? 14 : sunset ? 32 : 37, rim: night ? 50 : 66, fill: night ? 8 : 40, hemi: night ? 0.21 : 0.62,
       soft: night ? 0.45 : 1.6, ring: night ? 0.5 : 1.2, side: night ? 0.1 : sunset ? 0.3 : 0.35,
       led: night ? 2.6 : 1.6, sign: night ? 4 : 2.4, signGlow: night ? 26 : 18, wash: night ? 0.8 : sunset ? 0.7 : 0.62,
     });
@@ -309,7 +345,7 @@ export function buildCourse({ THREE, quality }) {
   const tex = texture.bind(null, THREE), Sky = THREE.Sky;
   const g = new THREE.Group(); g.name = 'course'; g.visible = false;
   const clickables = [], circles = [], R = rng(42);
-  // track centreline (closed loop, ~1.1 km)
+  // track centreline (closed loop, ~680 m)
   const pts = [[0, -60], [70, -70], [118, -40], [125, 10], [100, 55], [55, 62], [20, 40], [-10, 70], [-60, 78], [-112, 50], [-120, 0], [-95, -45], [-50, -62]].map(([x, z]) => new THREE.Vector3(x, 0, z));
   const curve = new THREE.CatmullRomCurve3(pts, true, 'centripetal');
   const N = 900, samples = curve.getSpacedPoints(N);
@@ -533,6 +569,51 @@ export function buildCourse({ THREE, quality }) {
   billboard('Papa Kojo', 'Back to the portfolio', '#BBA783', new THREE.Vector3(30, 0, -82), 0, 'home');
   billboard('Accra 3D', 'Drive Liberation Road', '#93AE7C', new THREE.Vector3(140, 0, 20), -Math.PI / 2, 'accra');
   billboard('Iconka Designs', 'Brands, posters, menus', '#d9774a', new THREE.Vector3(-136, 0, 10), Math.PI / 2, 'design');
+
+  // Course markers stay on the verge, out of the road and the laterite shortcut.
+  // One small atlas and two draw calls for the entire loop, built only in track mode.
+  const route = [
+    [21, 1, 'CIRCUIT', '01', 1], [73, -1, 'BEND', '02', 1],
+    [137, -1, 'LATERITE', '03', 1], [267, -1, 'BEND', '04', 1],
+    [391, 1, 'BEND', '05', -1], [441, -1, 'SLALOM', '06', 0],
+    [668, -1, 'BEND', '07', 1], [853, 1, 'FINISH', '08', 0],
+  ];
+  const boards = tex(512, 1024, (ctx, w, h) => {
+    route.forEach(([, , label, id, turn], row) => {
+      ctx.save(); ctx.translate(0, row * 128);
+      ctx.fillStyle = '#19282a'; ctx.fillRect(0, 0, w, 128);
+      ctx.strokeStyle = '#f7f4df'; ctx.lineWidth = 4; ctx.strokeRect(7, 7, w - 14, 114);
+      ctx.fillStyle = '#ffc44a'; ctx.fillRect(15, 15, 100, 98);
+      ctx.fillStyle = '#101519'; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+      ctx.font = `900 68px ${FONT}`; ctx.fillText(id, 65, 67);
+      ctx.fillStyle = '#fffdf2'; ctx.font = `800 64px ${FONT}`; ctx.fillText(label, 257, 67, 256);
+      ctx.translate(443, 64); ctx.rotate(turn * Math.PI / 2);
+      ctx.beginPath(); ctx.moveTo(-36, 0); ctx.lineTo(0, -32); ctx.lineTo(36, 0); ctx.lineTo(11, 0);
+      ctx.lineTo(11, 34); ctx.lineTo(-11, 34); ctx.lineTo(-11, 0); ctx.closePath(); ctx.fill();
+      ctx.restore();
+    });
+  });
+  const skins = [], housings = [];
+  route.forEach(([index, side], row) => {
+    const centre = samples[index];
+    const tangent = new THREE.Vector3().subVectors(samples[index + 1], centre).normalize();
+    const pos = centre.clone().addScaledVector(new THREE.Vector3(-tangent.z, 0, tangent.x), side * (W / 2 + 3.2));
+    const yaw = Math.atan2(-tangent.x, -tangent.z) + side * 0.16;
+    const face = new THREE.PlaneGeometry(3.36, 0.84), uv = face.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setY(i, 1 - (row + 1 - uv.getY(i)) / route.length);
+    skins.push(face.translate(0, 1.77, 0.055).rotateY(yaw).translate(pos.x, 0, pos.z));
+    housings.push(new THREE.BoxGeometry(3.4, 0.88, 0.1).rotateY(yaw).translate(pos.x, 1.77, pos.z));
+    for (const dx of [-1.05, 1.05]) {
+      const x = pos.x + Math.cos(yaw) * dx, z = pos.z - Math.sin(yaw) * dx;
+      housings.push(new THREE.BoxGeometry(0.11, 1.38, 0.11).rotateY(yaw).translate(x, 0.69, z));
+      circles.push({ x, z, r: 0.12 });
+    }
+  });
+  const plate = new THREE.Mesh(pack(THREE, skins), new THREE.MeshStandardMaterial({
+    map: boards, emissive: '#fff', emissiveMap: boards, emissiveIntensity: 0.52, roughness: 0.67,
+  }));
+  const frames = new THREE.Mesh(pack(THREE, housings), steel); frames.castShadow = true;
+  g.add(plate, frames);
 
   // slalom cones on the back straight
   const cones = [];

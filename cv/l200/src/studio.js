@@ -4,7 +4,7 @@ import { buildShowroom, buildCourse } from './world.js';
 import { adaptLegacyThree } from './legacy.js';
 import { chooseEngine } from './engine-choice.js';
 
-import { buildVehicle, holdOcclusion, SPECS, VehicleAudio, DriveController, makeCollider, createHud, createTouch, createDriveBar, veil, paintNavMap, DRIVE_HINT, HUD_CSS } from '/l200/pkm-drive.js?v=16';
+import { buildVehicle, holdOcclusion, SPECS, VehicleAudio, DriveController, makeCollider, createHud, createTouch, createDriveBar, veil, paintNavMap, DRIVE_HINT, HUD_CSS } from '/l200/pkm-drive.js?v=18';
 
 export async function startStudio(shell) {
 const $ = (s, r = document) => r.querySelector(s);
@@ -20,7 +20,7 @@ const quality = ['auto', 'high', 'low'].includes(qualityValue) ? qualityValue : 
 const compact = matchMedia('(max-width: 900px)');
 // Capable computers get the modern renderer with glow and a reflective floor. Phones and weak
 // graphics chips get Accra's lighter engine (often already cached), taught modern colour rules.
-const engine = window.__pkmEngine || chooseEngine(quality);
+const engine = window.__pkmEngine || chooseEngine(quality, shell.gl);
 const high = engine === 'modern';
 async function loadGraphics() {
   if (high) return (await import('/l200/studio-high.js?v=3')).graphics;
@@ -28,7 +28,8 @@ async function loadGraphics() {
   return adaptLegacyThree(window.THREE);
 }
 const THREE = await loadGraphics();
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+if (!shell.running) return;
+const renderer = new THREE.WebGLRenderer({ canvas, context: shell.gl, antialias: true, powerPreference: 'high-performance' });
 if (!high) {
   renderer.outputEncoding = THREE.sRGBEncoding;
   renderer.physicallyCorrectLights = true;
@@ -44,7 +45,8 @@ const camera = new THREE.PerspectiveCamera(36, 1, 0.1, 6000);
 const controls = new THREE.OrbitControls(camera, canvas);
 Object.assign(controls, { enableDamping: true, dampingFactor: 0.07, minDistance: 4, maxDistance: 18, maxPolarAngle: Math.PI * 0.495, autoRotateSpeed: 0.6, enablePan: false });
 let pmrem;
-const probe = !high && (params.get('mood') || 'studio') === 'studio' ? loadProbe(THREE) : null;
+const directDrive = params.get('mode') === 'drive';
+const probe = !directDrive && !high && (params.get('mood') || 'studio') === 'studio' ? loadProbe(THREE) : null;
 
 let composer, bloom;
 function prepareNight() {
@@ -57,6 +59,7 @@ function prepareNight() {
 }
 
 // ---------------------------------------------------------------- world
+shell.progress('Building the showroom…');
 const showroom = buildShowroom({ THREE, quality: effQ(), reflections: high, reducedMotion: shell.reducedMotion.matches });
 scene.add(showroom.group);
 const audio = new VehicleAudio(); audio.setMuted(store.get('pkm.drive.muted', false));
@@ -136,6 +139,10 @@ const env = {
     });
   },
 };
+// Show progress between CPU-heavy stages, without imposing a fixed wait.
+await shell.yieldFrame();
+if (!shell.running) return;
+shell.progress('Building the vehicle…');
 const hud = createHud($('#stage'));
 const drive = new DriveController({ THREE, scene, camera, dom: canvas, vehicle: car(), audio, env, onEvent });
 createTouch($('#stage'), drive);
@@ -143,6 +150,19 @@ const driveBar = createDriveBar($('#stage'), drive, {
   exitLabel: 'Showroom', onExit: () => switchMode('showroom'),
   resetLabel: 'Reset car and cones', onReset: () => { drive.recover(); resetCones(); },
 });
+// A background tab may not get another frame. Stop the starter and running
+// engine on loss, even during the track fade. Retry creates a fresh page.
+canvas.addEventListener('webglcontextlost', () => {
+  audio.setMuted(true); // leave the visitor's saved preference alone
+  drive.setEnabled(false);
+  void audio.ctx?.close().catch(() => {});
+  mode = 'showroom'; document.body.dataset.mode = mode;
+  hud.el.hidden = true; driveBar.show(false); setSecrets(false);
+  // Disabling Test track releases keyboard focus before the shell can restore it.
+  if ($('#driveBtn').disabled && document.activeElement === document.body) {
+    $('[data-scene-retry]').focus({ preventScroll: true });
+  }
+}, { once: true });
 if (params.has('debug')) window.__pkm = { camera, controls, drive, renderer, scene, showroom, car: () => car(), get course() { return course; } };
 
 // ---------------------------------------------------------------- environment / moods
@@ -183,17 +203,28 @@ function syncEnvIntensity() {
     }
   });
 }
-function setMood(m) {
-  mood = m; showroom.setMood(m); course?.setMood(m); applyEnv();
+function setMood(m, withEnvironment = true) {
+  mood = m; showroom.setMood(m); course?.setMood(m); if (withEnvironment) applyEnv();
   $$('[data-mood]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.mood === m));
   if (m === 'night') { car().state.head = true; syncToggles(); }
 }
 
 // ---------------------------------------------------------------- showroom camera presets
 const presets = {
-  hero: [[5.6, 2.1, 8.9], [0, 0.8, 0]], front: [[0.4, 1.3, 8.2], [0, 0.9, 0]], rear: [[-1.2, 1.9, -8.2], [0, 0.9, 0]],
-  side: [[8.6, 1.2, 0.3], [0, 0.9, 0]], top: [[0.4, 10.5, 1.2], [0, 0, 0]], wheel: [[3.2, 0.55, 3.6], [1.2, 0.4, 1.5]], interior: null,
+  hero: [[4.67, 2.01, 6.64], [0, 0.94, 0.31]], front: [[0, 1.22, 6.5], [0, 1.02, 0]], rear: [[-0.85, 1.74, -7], [0, 1.02, 0]],
+  side: [[8.6, 1.34, 0.05], [0, 1.02, -0.12]], top: [[0.4, 10.5, 1.2], [0, 0, 0]], wheel: [[2.44, 0.79, 2.26], [0.8, 0.56, 1.54]], interior: null,
 };
+// Fit the *canvas*, not the window. The configurator uses 328px of horizontal space on laptops.
+// Keep the parked car's framing on narrow windows, and a little space above the phone sheet.
+let fittedView = null;
+function frameCar(name, position, target) {
+  // Remember the unscaled world-space view so resizing never compounds a previous fit.
+  fittedView = name === 'wheel' ? null : { name, eye: position.clone(), look: target.clone() };
+  if (compact.matches && name === 'hero') target.y -= 0.58;
+  const minAspect = name === 'hero' ? 1.11 : name === 'side' ? 1.24 : 0.91;
+  const scale = THREE.MathUtils.clamp(minAspect / camera.aspect, 1, 18 / position.distanceTo(target));
+  position.sub(target).multiplyScalar(scale).add(target);
+}
 let flight = null, interiorOn = false;
 function setInteriorRange() {
   controls.minDistance = 0.01; controls.maxDistance = 0.6;
@@ -223,11 +254,7 @@ function flyTo(name) {
   const [p, t] = presets[name];
   const yaw = showroom.table.rotation.y, rot = (v) => new THREE.Vector3(v[0], v[1], v[2]).applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
   const position = rot(p), target = rot(t);
-  if (compact.matches) {
-    if (name === 'hero') target.y -= 0.58;
-    const fit = THREE.MathUtils.clamp(0.9 / camera.aspect, 1, 1.72);
-    position.sub(target).multiplyScalar(fit).add(target);
-  }
+  frameCar(name, position, target);
   moveCamera(position, target);
   $('#interiorBtn').textContent = 'Interior';
   $$('[data-cam]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.cam === name));
@@ -304,7 +331,11 @@ $('#interiorBtn').addEventListener('click', () => flyTo(interiorOn ? 'hero' : 'i
 $$('[data-cam]').forEach((b) => b.addEventListener('click', () => flyTo(b.dataset.cam)));
 $$('[data-mood]').forEach((b) => b.addEventListener('click', () => setMood(b.dataset.mood)));
 $('#spin').addEventListener('click', () => turntable(!spin));
-$('#quality').value = quality;
+$('#quality').value = !high && quality === 'high' ? 'low' : quality;
+if (shell.gl && typeof shell.gl.texStorage2D !== 'function') {
+  const option = $('#quality option[value=high]');
+  option.disabled = true; option.textContent = 'High (needs WebGL 2)';
+}
 $('#quality').addEventListener('change', (e) => { store.set('pkm.drive.quality', e.target.value); const u = new URL(location.href); u.searchParams.delete('quality'); u.searchParams.set('car', carId); location.replace(u); });
 function syncSound() {
   $('#mute').setAttribute('aria-pressed', !audio.muted);
@@ -335,7 +366,7 @@ $('.skip').addEventListener('click', (e) => {
   target.focus();
 });
 $('#driveBtn').addEventListener('click', () => {
-  if ($('#driveBtn').disabled) return;
+  if (!shell.running || $('#driveBtn').disabled) return;
   $('#driveBtn').disabled = true; $('#driveBtn').textContent = 'Opening track…';
   if (!audio.muted) void audio.unlock().catch(() => {});
   requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -348,7 +379,7 @@ $('#driveBtn').addEventListener('click', () => {
   }));
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape') return;
+  if (!shell.running || e.key !== 'Escape') return;
   if (!$('#secrets').hidden) { setSecrets(false); $('#secretsBtn').focus(); }
   else if (mode === 'drive') void switchMode('showroom');
   else if ($('#panel').dataset.open === 'true' && compact.matches) { setPanel(false); $('#panelToggle').focus(); }
@@ -357,7 +388,7 @@ document.addEventListener('keydown', (e) => {
 
 function resetCones() { knocked = 0; course.resetCones(); }
 function setMode(m, focus = true) {
-  if (m === mode) return;
+  if (!shell.running || shell.gl.isContextLost() || m === mode) return;
   if (m === 'drive') loadCourse();
   renderer.shadowMap.autoUpdate = m === 'drive';
   renderer.shadowMap.needsUpdate = true;
@@ -420,7 +451,7 @@ $('#secretsBtn').addEventListener('click', () => setSecrets($('#secrets').hidden
 $('#closeSecrets').addEventListener('click', () => { setSecrets(false); $('#secretsBtn').focus(); });
 renderSecrets();
 const konami = ['arrowup', 'arrowup', 'arrowdown', 'arrowdown', 'arrowleft', 'arrowright', 'arrowleft', 'arrowright', 'b', 'a']; let kpos = 0, disco = 0;
-addEventListener('keydown', (e) => { kpos = e.key.toLowerCase() === konami[kpos] ? kpos + 1 : (e.key.toLowerCase() === konami[0] ? 1 : 0); if (kpos === konami.length) { kpos = 0; if (!shell.reducedMotion.matches) disco = 8; invalidate(); secret('konami', 'Disco', 'Eight seconds of showroom party.'); } });
+addEventListener('keydown', (e) => { if (!shell.running) return; kpos = e.key.toLowerCase() === konami[kpos] ? kpos + 1 : (e.key.toLowerCase() === konami[0] ? 1 : 0); if (kpos === konami.length) { kpos = 0; if (!shell.reducedMotion.matches) disco = 8; invalidate(); secret('konami', 'Disco', 'Eight seconds of showroom party.'); } });
 let signClicks = 0, waterings = 0;
 const signColors = ['#F2E6CF', '#BBA783', '#93AE7C', '#ce1126', '#fcd116', '#006b3f'];
 function onEvent(type, data) {
@@ -482,13 +513,22 @@ function resize() {
   const w = canvas.clientWidth, h = canvas.clientHeight;
   const ratio = renderer.getPixelRatio();
   if (!w || !h || (w === lastWidth && h === lastHeight && ratio === lastRatio)) return;
+  const refit = fittedView && mode === 'showroom' && !interiorOn && (w !== lastWidth || h !== lastHeight);
   lastWidth = w; lastHeight = h; lastRatio = ratio;
   renderer.setSize(w, h, false);
   if (composer) { composer.setPixelRatio(ratio); composer.setSize(w, h); }
   camera.aspect = w / h; camera.updateProjectionMatrix();
+  if (refit) {
+    const eye = flight?.to ?? camera.position, look = flight?.tt ?? controls.target;
+    frameCar(fittedView.name, eye.copy(fittedView.eye), look.copy(fittedView.look));
+    if (flight) flight.endRadius = Math.hypot(eye.x - look.x, eye.z - look.z);
+    else controls.update();
+  }
   invalidate();
 }
 new ResizeObserver(resize).observe(canvas);
+// User orbit and zoom take precedence until another preset is selected.
+controls.addEventListener('start', () => { fittedView = null; });
 controls.addEventListener('change', invalidate);
 document.querySelector('[data-scene-controls]').addEventListener('click', invalidate);
 canvas.addEventListener('pointerup', invalidate);
@@ -509,7 +549,7 @@ const budget = resolutionBudget(renderer.getPixelRatio(), ratio => {
 // compile synchronously on the first frame (about 8 s on an Intel UHD 620).
 let warming = false;
 async function warmShaders() {
-  if (!renderer.compileAsync) return; // the legacy engine compiles on first use
+  if (!shell.running || shell.gl.isContextLost() || !renderer.compileAsync) return; // the legacy engine compiles on first use
   const previous = renderer.getRenderTarget(), jobs = [];
   const targets = [composer && bloom.enabled ? composer.readBuffer : null];
   if (showroom.group.visible && showroom.mirror) targets.push(showroom.mirror.getRenderTarget());
@@ -528,7 +568,7 @@ function render(dt) {
 }
 function loop(now) {
   if (!shell.running) {
-    drive.setEnabled(false);
+    if (drive.enabled || drive.startTimer || drive.dyn.engine) drive.setEnabled(false);
     return;
   }
   requestAnimationFrame(loop);
@@ -583,26 +623,28 @@ function loop(now) {
     if (Math.abs(d.vx) * 3.6 > 120) secret('ton', 'Ton-up', 'You reached 120 km/h on the test track.');
     const z = course.pkmZone; if (Math.abs(d.x - z.x) < z.hw && Math.abs(d.z - z.z) < z.hh) secret('pkm', 'Field work', 'You found the PKM in the grass. Try the drone camera.');
   }
+  // Changing the pixel ratio clears the canvas. Resize before drawing so a
+  // slow next frame never leaves a blank showroom or track on screen.
+  if (quality === 'auto' && !warming) budget(raw);
   render(dt); needsFrame = false;
-  if (quality === 'auto') budget(raw);
 }
 
 shell.progress('Setting up the showroom…');
 parkShowroom(); renderVehicleInfo();
 const initialMood = params.get('mood');
 if (probe) envCache['showroom:studio'] = await Promise.race([probe, new Promise(resolve => setTimeout(resolve, 600))]);
-setMood(['studio', 'sunset', 'night'].includes(initialMood) ? initialMood : 'studio');
+// A direct track link never displays the showroom. Its own light is still ready on return.
+setMood(['studio', 'sunset', 'night'].includes(initialMood) ? initialMood : 'studio', !directDrive);
 resize();
 const [position, target] = presets.hero;
 camera.position.set(...position); controls.target.set(...target);
-if (compact.matches) {
-  controls.target.y -= 0.58;
-  camera.position.sub(controls.target).multiplyScalar(THREE.MathUtils.clamp(0.9 / camera.aspect, 1, 1.72)).add(controls.target);
-}
+frameCar('hero', camera.position, controls.target);
 controls.update();
 // compile every shader behind the loader so the first seconds do not stutter
 shell.progress('Preparing the paint and lights…');
-if (params.get('mode') === 'drive') { shell.progress('Opening the test track…'); setMode('drive', false); }
+if (directDrive) { shell.progress('Opening the test track…'); setMode('drive', false); }
+await shell.yieldFrame();
+if (!shell.running) return;
 await warmShaders();
 releaseBake();
 render(0);
@@ -612,9 +654,12 @@ shell.ready();
 showroom.firstSweep(performance.now() + 1200); // the room opens fully lit, then light passes over your name
 // Build the other car and the course when the visitor chooses them.
 
-if (!compact.matches && !store.get('pkm.drive.tip', false)) {
-  setTimeout(() => toast('Tip', 'Click a door, the bonnet or the PKM sign.'), 1200);
-  store.set('pkm.drive.tip', true);
+if (!directDrive && !compact.matches && !store.get('pkm.drive.tip', false)) {
+  setTimeout(() => {
+    if (!shell.running || mode !== 'showroom' || !$('#toast').hidden) return;
+    toast('Tip', 'Click a door, the bonnet or the PKM sign.');
+    store.set('pkm.drive.tip', true);
+  }, 1200);
 }
 requestAnimationFrame(loop);
 

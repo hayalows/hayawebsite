@@ -1,68 +1,82 @@
 // Shared drive controller: input, physics stepping, visuals, cameras, HUD,
 // dust, skid marks. Used by Drive Studio and Accra 3D.
+import { boxContact } from '../../accra3d/motion.js';
 import { createDynamics, sampleTyres, stepDynamics } from './physics.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const damp = (a, b, k, dt) => b + (a - b) * Math.exp(-k * dt);
 const FIXED_STEP = 1 / 120;
 const NEUTRAL = { throttle: 0, brake: 0, steer: 0, handbrake: false };
+const DRIVE_UI = 'button, a, input, select, textarea, summary, [contenteditable]';
+
+// Circle centre relative to the box centre, in world space. Also used for
+// small round targets (lamp posts) by reversing which body is the player.
+function circleBox(x, z, r, fx, fz, a, b) {
+  const u = x * fx + z * fz, v = x * fz - z * fx;
+  const du = u - clamp(u, -a, a), dv = v - clamp(v, -b, b);
+  const distance2 = du * du + dv * dv;
+  if (distance2 >= r * r) return null;
+  if (distance2 < 1e-12) {
+    const along = a - Math.abs(u), across = b - Math.abs(v);
+    if (along < across) return { nx: fx * (Math.sign(u) || 1), nz: fz * (Math.sign(u) || 1), depth: r + along };
+    return { nx: fz * (Math.sign(v) || 1), nz: -fx * (Math.sign(v) || 1), depth: r + across };
+  }
+  const d = Math.sqrt(distance2);
+  return { nx: (du * fx + dv * fz) / d, nz: (du * fz - dv * fx) / d, depth: r - d };
+}
 
 export function makeCollider({ bounds, circles = [], boxes = [], carR = 0.95, carHalf = 1.7 }) {
-  const obstacles = boxes.map((b) => ({
+  const half = carHalf + carR;
+  const reach = carHalf ? Math.hypot(half, carR) : carR;
+  const obstacles = boxes.map(b => ({
     ...b, cs: Math.cos(b.rot || 0), sn: Math.sin(b.rot || 0),
-    radius: Math.hypot(b.hx, b.hz) + carR,
+    radius: Math.hypot(b.hx, b.hz) + reach + 0.6,
   }));
-  // uniform grid: each obstacle is filed in every 16 m cell it can touch, so a query
-  // only looks at the handful of obstacles near the car instead of all of them
+  // Inflate the existing spatial index by the full half diagonal plus one
+  // fixed tick of travel. One grid lookup covers the whole car, including corners.
   const CELL = 16, grid = new Map(), key = (i, j) => i * 73856093 ^ j * 19349663;
-  const file = (item, x, z, r) => {
-    for (let i = Math.floor((x - r) / CELL); i <= Math.floor((x + r) / CELL); i++)
-      for (let j = Math.floor((z - r) / CELL); j <= Math.floor((z + r) / CELL); j++) {
-        const k = key(i, j); let cell = grid.get(k); if (!cell) grid.set(k, cell = { boxes: [], circles: [] }); item.r !== undefined && !item.hx ? cell.circles.push(item) : cell.boxes.push(item);
+  const file = (item, r, kind) => {
+    for (let i = Math.floor((item.x - r) / CELL); i <= Math.floor((item.x + r) / CELL); i++)
+      for (let j = Math.floor((item.z - r) / CELL); j <= Math.floor((item.z + r) / CELL); j++) {
+        const k = key(i, j);
+        let cell = grid.get(k);
+        if (!cell) grid.set(k, cell = { boxes: [], circles: [] });
+        cell[kind].push(item);
       }
   };
-  for (const b of obstacles) file(b, b.x, b.z, b.radius);
-  for (const c of circles) file(c, c.x, c.z, c.r + carR);
-  const EMPTY = { boxes: [], circles: [] };
-  const near = (x, z) => grid.get(key(Math.floor(x / CELL), Math.floor(z / CELL))) || EMPTY;
-  const chassisSamples = carHalf ? [-carHalf, 0, carHalf] : [0];
-  // the car is three circles along its length
-  return (x, z, yaw) => {
+  for (const b of obstacles) file(b, b.radius, 'boxes');
+  for (const c of circles) file(c, c.r + reach, 'circles');
+  return (x, z, yaw, prevX = x, prevZ = z) => {
     const fx = Math.sin(yaw), fz = Math.cos(yaw);
     let best = null;
-    for (const k of chassisSamples) {
-      const cx = x + fx * k, cz = z + fz * k;
-      const test = (nx, nz, depth) => { if (depth > 0 && (!best || depth > best.depth)) best = { nx, nz, depth }; };
-      if (bounds) {
-        test(1, 0, bounds.minX - (cx - carR)); test(-1, 0, (cx + carR) - bounds.maxX);
-        test(0, 1, bounds.minZ - (cz - carR)); test(0, -1, (cz + carR) - bounds.maxZ);
-      }
-      const cell = near(cx, cz);
-      for (const c of cell.circles) {
-        const dx = cx - c.x, dz = cz - c.z, limit = c.r + carR;
-        if (dx * dx + dz * dz >= limit * limit) continue;
-        const d = Math.hypot(dx, dz);
-        if (d > 1e-4) test(dx / d, dz / d, limit - d);
-        else test(-fx, -fz, limit);
-      }
-      for (const b of cell.boxes) {
-        const bx = cx - b.x, bz = cz - b.z;
-        if (bx * bx + bz * bz >= b.radius * b.radius) continue;
-        const lx = bx * b.cs + bz * b.sn, lz = -bx * b.sn + bz * b.cs;
-        const qx = clamp(lx, -b.hx, b.hx), qz = clamp(lz, -b.hz, b.hz);
-        let dx = lx - qx, dz = lz - qz, d = Math.hypot(dx, dz);
-        if (d < carR) {
-          if (d < 1e-4) { // centre inside the box: push out on the shallow axis
-            const px = b.hx - Math.abs(lx), pz = b.hz - Math.abs(lz);
-            if (px < pz) { dx = Math.sign(lx) || 1; dz = 0; d = -px; } else { dx = 0; dz = Math.sign(lz) || 1; d = -pz; }
-            const wx = dx * b.cs - dz * b.sn, wz = dx * b.sn + dz * b.cs;
-            test(wx, wz, carR - d);
-          } else {
-            const nx = dx / d, nz = dz / d;
-            test(nx * b.cs - nz * b.sn, nx * b.sn + nz * b.cs, carR - d);
-          }
-        }
-      }
+    if (bounds) {
+      const hx = carHalf ? Math.abs(fx) * half + Math.abs(fz) * carR : carR;
+      const hz = carHalf ? Math.abs(fz) * half + Math.abs(fx) * carR : carR;
+      if (x - hx < bounds.minX) best = { nx: 1, nz: 0, depth: bounds.minX - x + hx };
+      if (x + hx > bounds.maxX) best = { nx: -1, nz: 0, depth: x + hx - bounds.maxX };
+      if (z - hz < bounds.minZ && (!best || best.depth < bounds.minZ - z + hz)) best = { nx: 0, nz: 1, depth: bounds.minZ - z + hz };
+      if (z + hz > bounds.maxZ && (!best || best.depth < z + hz - bounds.maxZ)) best = { nx: 0, nz: -1, depth: z + hz - bounds.maxZ };
+    }
+    const cell = grid.get(key(Math.floor(x / CELL), Math.floor(z / CELL)));
+    if (!cell) return best;
+    for (const c of cell.circles) {
+      const dx = c.x - x, dz = c.z - z;
+      if (dx * dx + dz * dz >= (reach + c.r) ** 2) continue;
+      const hit = carHalf ? circleBox(dx, dz, c.r, fx, fz, half, carR) : circleBox(dx, dz, c.r + carR, 1, 0, 0, 0);
+      if (!hit || (best && best.depth >= hit.depth)) continue;
+      hit.nx *= -1; hit.nz *= -1;
+      hit.arm = dz * hit.nx - dx * hit.nz;
+      best = hit;
+    }
+    for (const b of cell.boxes) {
+      const dx = x - b.x, dz = z - b.z;
+      if (dx * dx + dz * dz >= b.radius * b.radius) continue;
+      const hit = carHalf
+        ? boxContact(prevX - b.x, prevZ - b.z, dx, dz, fx, fz, half, carR, b.cs, b.sn, b.hx, b.hz)
+        : circleBox(dx, dz, carR, b.cs, b.sn, b.hx, b.hz);
+      if (!hit || (best && best.depth >= hit.depth)) continue;
+      hit.kind = b.kind;
+      best = hit;
     }
     return best;
   };
@@ -100,13 +114,18 @@ export class DriveController {
     this.audio && this.audio.setKind(v.spec.engine);
   }
   place(x, z, yaw = 0) {
+    const wasReverse = this.dyn.reverse;
     this.clearInput();
     Object.assign(this.dyn, {
-      x, z, yaw, vx: 0, vy: 0, r: 0, steer: 0, slip: 0, wheelSpin: 0, wheelSpeed: 0,
+      x, z, yaw, vx: 0, vy: 0, r: 0, hit: 0, lastImpact: 0, impactCooldown: 0, steer: 0, slip: 0, wheelSpin: 0, wheelSpeed: 0,
+      reverse: false, gear: 1, shiftT: 0, lastShift: 0, throttle: 0, brake: 0, rpm: this.vehicle.spec.idle,
       ax: 0, ay: 0, pitch: 0, pitchV: 0, roll: 0, rollV: 0, heave: 0, heaveV: 0, groundPitch: 0, groundRoll: 0,
     });
     Object.assign(this.lastPose, { x, z, yaw });
+    this.shake = 0;
+    this.lastMark.fill(null);
     this._sync(0); this.snapCamera();
+    if (wasReverse) this.onEvent('direction', false);
   }
 
   clearInput() {
@@ -116,6 +135,8 @@ export class DriveController {
     this.dragging = false;
     this.accumulator = 0;
     this._holdT = 0;
+    // An analog pedal may still be held after focus, reset, or vehicle change.
+    this._padNeedsRelease = true;
     this.resetTouch?.();
   }
 
@@ -140,7 +161,7 @@ export class DriveController {
   _bind() {
     const down = (e) => {
       if (!this.enabled || document.hidden || e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented) return;
-      if (e.target?.closest?.('button, a, input, select, textarea, summary, [contenteditable]')) return;
+      if (e.target?.closest?.(DRIVE_UI)) return;
       const k = e.key.toLowerCase();
       if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
       if (e.repeat) return;
@@ -161,6 +182,9 @@ export class DriveController {
     addEventListener('keydown', down); addEventListener('keyup', up);
     addEventListener('blur', () => this.clearInput());
     document.addEventListener('visibilitychange', () => { if (document.hidden) this.clearInput(); });
+    document.addEventListener('focusin', (e) => {
+      if (this.enabled && e.target?.closest?.(DRIVE_UI)) this.clearInput();
+    });
     // drag to look around in chase views
     this.dom.addEventListener('pointerdown', (e) => { if (!this.enabled) return; this.dragging = true; this._px = e.clientX; this._py = e.clientY; this._lookT = 0; });
     addEventListener('pointerup', () => { this.dragging = false; });
@@ -180,15 +204,25 @@ export class DriveController {
     let st = ((k.has('a') || k.has('arrowleft')) ? 1 : 0) - ((k.has('d') || k.has('arrowright')) ? 1 : 0);
     if (!st) st = t.steer;
     let hb = k.has(' ') || t.handbrake;
-    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    const pads = document.hasFocus() && navigator.getGamepads ? navigator.getGamepads() : [];
     for (const p of pads) if (p) {
-      const ax = p.axes[0] || 0; if (Math.abs(ax) > 0.12) st = -ax;
-      if (p.buttons[7] && p.buttons[7].value > 0.05) thr = p.buttons[7].value;
-      if (p.buttons[6] && p.buttons[6].value > 0.05) brk = p.buttons[6].value;
-      if (p.buttons[0] && p.buttons[0].pressed) hb = true;
-      if (p.buttons[3] && p.buttons[3].pressed && !this._padY) this.cycleCamera(); this._padY = p.buttons[3] && p.buttons[3].pressed;
-      if (p.buttons[1] && p.buttons[1].pressed && !this._padB) this.horn(); this._padB = p.buttons[1] && p.buttons[1].pressed;
-      if (p.buttons[2]?.pressed && !this._padX) this.shiftDirection(); this._padX = p.buttons[2]?.pressed;
+      const ax = p.axes[0] || 0, gas = p.buttons[7]?.value || 0, brake = p.buttons[6]?.value || 0;
+      const a = !!p.buttons[0]?.pressed, b = !!p.buttons[1]?.pressed, x = !!p.buttons[2]?.pressed, y = !!p.buttons[3]?.pressed;
+      if (this._padNeedsRelease) {
+        if (Math.abs(ax) <= 0.12 && gas <= 0.05 && brake <= 0.05 && !a && !b && !x && !y) {
+          this._padNeedsRelease = false;
+          this._padY = this._padB = this._padX = false;
+        }
+        break;
+      }
+      if (y && !this._padY) this.cycleCamera(); this._padY = y;
+      if (b && !this._padB) this.horn(); this._padB = b;
+      if (x && !this._padX && this.shiftDirection()) return { thr: 0, brk: 0, st: 0, hb: false };
+      this._padX = x;
+      if (Math.abs(ax) > 0.12) st = -ax;
+      if (gas > 0.05) thr = gas;
+      if (brake > 0.05) brk = brake;
+      hb ||= a;
       break;
     }
     return { thr, brk, st, hb };
@@ -355,7 +389,7 @@ export class DriveController {
       stepDynamics(d, this.input, this.env, FIXED_STEP);
       this.accumulator -= FIXED_STEP;
     }
-    if (d.lastImpact) { this.audio && this.audio.crash(d.lastImpact / 10); this.shake = Math.min(1, d.lastImpact / 8); this.onEvent('impact', d.lastImpact); d.lastImpact = 0; }
+    if (d.lastImpact) { this.audio && this.audio.crash(d.lastImpact / 10, d.impactKind); this.shake = Math.min(1, d.lastImpact / 8); this.onEvent('impact', d.lastImpact); d.lastImpact = 0; }
     if (d.lastShift) { this.onEvent('shift', d.gear); d.lastShift = 0; }
     v.state.brake = this.input.brake > 0.1 || this.input.handbrake;
     v.state.reverse = d.reverse;
@@ -561,6 +595,8 @@ export const HUD_CSS = `
 .pkm-hud__rev{width:150px}.pkm-hud__bar{height:6px;border-radius:6px;background:#232323;overflow:hidden}.pkm-hud__bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#93AE7C,#BBA783 70%,#d0654f);transition:width .08s linear}
 .pkm-hud__meta{display:flex;justify-content:space-between;font-size:11px;color:#9A948B;margin-top:6px;letter-spacing:.04em}
 .pkm-hud__ind{display:flex;gap:8px;font-size:15px;color:#3a3a3a}.pkm-hud__ind .on{color:#93AE7C}.pkm-hud__ind .amber.on{color:#f0a330}.pkm-hud__ind .blue.on{color:#7fb2ff}
+.pkm-hud__ind svg{vertical-align:-2px}
+@media(max-width:360px){.pkm-hud{gap:12px;padding-inline:14px}.pkm-hud__rev{width:140px}}
 .pkm-touch{position:absolute;inset:auto 0 max(14px,env(safe-area-inset-bottom)) 0;display:none;justify-content:space-between;padding:0 12px;z-index:7;pointer-events:none;user-select:none}
 .pkm-touch>div{display:flex;gap:8px;align-items:flex-end}.pkm-touch button{pointer-events:auto;touch-action:none;min-width:50px;height:60px;border-radius:16px;border:1px solid #575148;background:rgb(17 17 17 / .84);color:#F2F0EA;font:650 13px Inter,system-ui}
 .pkm-touch button.tall{height:78px;min-width:58px}
@@ -598,7 +634,7 @@ export function createHud(container) {
   const el = document.createElement('div'); el.className = 'pkm-hud'; el.hidden = true;
   el.innerHTML = `<div><div class="pkm-hud__spd" data-spd>0</div><div class="pkm-hud__unit">km/h</div></div>
     <div class="pkm-hud__gear" data-gear>P</div>
-    <div class="pkm-hud__rev"><div class="pkm-hud__ind"><span class="amber" data-l>◀</span><span class="blue" data-h>◉</span><span data-e>⏻</span><span class="amber" data-r>▶</span></div>
+    <div class="pkm-hud__rev"><div class="pkm-hud__ind"><span class="amber" data-l><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><path fill="currentColor" d="M2 8l11-6v12z"/></svg></span><span class="blue" data-h>◉</span><span data-e>⏻</span><span class="amber" data-r><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><path fill="currentColor" d="M14 8L3 2v12z"/></svg></span></div>
     <div class="pkm-hud__bar" style="margin-top:8px"><i data-rpm></i></div><div class="pkm-hud__meta"><span data-rpmt>0 rpm</span><span data-surf>Asphalt</span></div></div>`;
   container.appendChild(el);
   const [speed, gear, left, head, engine, right, bar, rpm, surface] = el.querySelectorAll('[data-spd],[data-gear],[data-l],[data-h],[data-e],[data-r],[data-rpm],[data-rpmt],[data-surf]');

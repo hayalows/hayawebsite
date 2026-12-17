@@ -18,11 +18,8 @@
 <title>Liberation Road — Jubilee House to the Accra Ghana Temple</title>
 <link rel="preload" href="/assets/fonts/inter-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" as="image" href="/assets/posters/accra-1600.webp" imagesrcset="/assets/posters/accra-900.webp 900w, /assets/posters/accra-1600.webp 1600w" imagesizes="100vw" fetchpriority="high">
-<link rel="modulepreload" href="/assets/scene-shell.js?v=18">
-<link rel="modulepreload" href="/accra3d/city.min.js?v=17">
-<link rel="modulepreload" href="/accra3d/motion.js?v=2">
-<link rel="modulepreload" href="/accra3d/engine.min.js?v=4">
-<link rel="stylesheet" href="/assets/scene-shell.css?v=4">
+<link rel="modulepreload" href="/assets/scene-shell.js?v=20">
+<link rel="stylesheet" href="/assets/scene-shell.css?v=20">
 <style>@font-face{font-family:"Inter";src:url("/assets/fonts/inter-latin-wght.woff2") format("woff2");font-weight:100 900;font-display:swap}</style>
 <style>
   :root {
@@ -201,10 +198,17 @@
   }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
   @media (max-height: 500px) and (orientation: landscape) { #info { max-width: 330px; } }
+  @media (max-height: 360px) and (orientation: landscape) {
+    #drivePick { max-height: calc(100dvh - 20px); padding: 12px 16px; overflow: auto; }
+    #drivePick h2 { margin: 2px 0 4px; }
+    #drivePick p { margin-bottom: 6px; }
+    #drivePick .cars button { padding: 8px 12px; }
+    #drivePick .sw { margin: 6px 0; }
+  }
 </style>
 </head>
 <body>
-<div id="stage"></div>
+<div id="stage" inert aria-hidden="true"></div>
 <img class="scene-preview" src="/assets/posters/accra-1600.webp" srcset="/assets/posters/accra-900.webp 900w, /assets/posters/accra-1600.webp 1600w" sizes="100vw" alt="" width="1600" height="1000" fetchpriority="high" decoding="async">
 <main class="scene-intro" data-scene="accra">
   <div class="scene-intro__body">
@@ -312,7 +316,7 @@
 </dialog>
 <p id="driveStatus" role="status"></p>
 </div>
-<script type="module" src="/assets/scene-shell.js?v=18"></script>
+<script type="module" src="/assets/scene-shell.js?v=20"></script>
 <script src="/analytics-tracker.js?v=3" defer></script>
 </body>
 </html>
